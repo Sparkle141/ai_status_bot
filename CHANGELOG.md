@@ -1,5 +1,15 @@
 # AI Desk Pet 변경 이력 (Changelog)
 
+## v1.2.0 (2026-11-29) · 정식 릴리즈
+- **Orca IDE 라이브 세션 추적 연동**: Orca의 `agent-session-domain.db`, `profile-state.db`, `orchestration.db`, `~/.gemini/antigravity-cli`, Orca Claude/Codex 격리 프로필을 읽기 전용(무토큰)으로 수집합니다.
+- **프로젝트·서브에이전트 소속 자동 태깅**: 메인 세션과 모든 서브에이전트(`Claude`, `Antigravity`, `Codex`)가 Orca의 어느 실제 프로젝트/워크트리(`📁 ...`) 및 상위 작업(`↳ ... · 상위: ...`) 소속인지 자동 연결해 표시합니다. (Orca는 별도 쿼터 카드를 추가하지 않고 상단 `Orca LIVE` 배지와 프로젝트 필터로 표시)
+- **프로젝트별 필터 & UI 개선**: Windows / macOS 위젯 대시보드에 프로젝트별 필터 버튼, `ORCA LIVE` 배지, 작업 카드 소속 라벨을 추가했고, CLI 터미널 모니터에 `[Orca IDE 프로젝트별 현황]` 섹션을 추가했습니다.
+
+## v1.2.0-beta.1 (2026-11-29) · 베타
+- **Orca IDE 라이브 세션 추적 연동**: Orca의 `agent-session-domain.db`, `profile-state.db`, `orchestration.db`, `~/.gemini/antigravity-cli`, Orca Claude/Codex 격리 프로필을 읽기 전용(무토큰)으로 수집합니다.
+- **프로젝트·서브에이전트 소속 자동 태깅**: 메인 세션과 모든 서브에이전트(`Claude`, `Antigravity`, `Codex`)가 Orca의 어느 실제 프로젝트/워크트리(`📁 ...`) 및 상위 작업(`↳ ... · 상위: ...`) 소속인지 자동 연결해 표시합니다. (Orca는 별도 쿼터 카드를 추가하지 않고 상단 `Orca LIVE` 배지와 프로젝트 필터로 표시)
+- **프로젝트별 필터 & UI 개선**: Windows / macOS 위젯 대시보드에 프로젝트별 필터 버튼, `ORCA LIVE` 배지, 작업 카드 소속 라벨을 추가했고, CLI 터미널 모니터에 `[Orca IDE 프로젝트별 현황]` 섹션을 추가했습니다.
+
 ## v1.1.0 (2026-11-27) · 정식 릴리즈
 - **대시보드 확장 시 펫 얼굴 유지**: 대시보드를 펼친 상태에서도 상단 말풍선 왼쪽에 펫 아바타·표정·애니메이션·상태 배지가 그대로 표시됩니다.
 - **캐릭터 3종 선택 옵션 (`로봇`, `호바기`, `도롱이`)**: 말풍선 상단 버튼, 펫 얼굴 클릭 순환, 우클릭/트레이 메뉴를 통해 캐릭터를 전환하고 설정 파일에 자동 저장합니다.

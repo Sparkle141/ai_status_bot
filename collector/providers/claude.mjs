@@ -8,8 +8,10 @@ import {
   formatRemainingUntil,
   oneLine,
   parseIsoMs,
+  readHeadUtf8,
   readJsonSafe,
   readTailUtf8,
+  stripLongPrefix,
   toKstHour,
   toKstMonthDay,
   toKstShort,
@@ -17,6 +19,30 @@ import {
 } from '../utils.mjs';
 
 const CLAUDE_HOME = path.join(os.homedir(), '.claude');
+
+function getClaudeHomes(orcaCtx) {
+  const candidates = [CLAUDE_HOME];
+  const extras = orcaCtx && orcaCtx.extraHomes && Array.isArray(orcaCtx.extraHomes.claude)
+    ? orcaCtx.extraHomes.claude
+    : [];
+  for (const h of extras) {
+    if (h) candidates.push(h);
+  }
+  const seen = new Set();
+  const out = [];
+  for (const dir of candidates) {
+    try {
+      const norm = path.resolve(stripLongPrefix(dir));
+      const key = process.platform === 'win32' ? norm.toLowerCase() : norm;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (fs.existsSync(norm)) out.push(norm);
+    } catch {
+      // Ignore
+    }
+  }
+  return out;
+}
 
 function parseLocalLogTs(tsStr) {
   const m = String(tsStr || '').match(/^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2}):(\d{2})$/);
@@ -130,6 +156,58 @@ function pickFreshestLogFile(logDirs, filename) {
   return bestPath;
 }
 
+function readClaudeJsonlHead(filePath) {
+  const head = readHeadUtf8(filePath, 16384);
+  if (!head.exists) {
+    return { sessionId: '', cwd: '', isSidechain: false, agentId: '', firstUserText: '' };
+  }
+  const lines = head.text.split(/\r?\n/).filter(Boolean);
+  if (head.truncated && lines.length > 1) lines.pop();
+
+  let sessionId = '';
+  let cwd = '';
+  let isSidechain = false;
+  let agentId = '';
+  let firstUserText = '';
+
+  const limit = Math.min(lines.length, 16);
+  for (let i = 0; i < limit; i++) {
+    let o;
+    try {
+      o = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    if (!sessionId && o.sessionId) sessionId = String(o.sessionId);
+    if (!cwd && o.cwd) cwd = stripLongPrefix(String(o.cwd));
+    if (!isSidechain && o.isSidechain === true) isSidechain = true;
+    if (!agentId && o.agentId) agentId = String(o.agentId);
+
+    if (o.type === 'user' && o.message && !o.isMeta && !firstUserText) {
+      const content = o.message.content;
+      let rawText = '';
+      if (typeof content === 'string') {
+        rawText = content;
+      } else if (Array.isArray(content)) {
+        const texts = content.filter(c => c && c.type === 'text' && c.text).map(c => c.text);
+        if (texts.length > 0) rawText = texts.join(' ');
+      }
+      if (rawText) {
+        const clean = rawText
+          .replace(/<local-command-caveat>[\s\S]*?<\/local-command-caveat>/gi, ' ')
+          .replace(/<command-[^>]+>[\s\S]*?<\/command-[^>]+>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ')
+          .trim();
+        if (clean) firstUserText = oneLine(clean, 68);
+      }
+    }
+
+    if (sessionId && cwd && firstUserText) break;
+  }
+
+  return { sessionId, cwd, isSidechain, agentId, firstUserText };
+}
+
 function readClaudeJsonlTail(filePath) {
   const tail = readTailUtf8(filePath, 65536);
   if (!tail.exists) {
@@ -141,7 +219,8 @@ function readClaudeJsonlTail(filePath) {
       isTurnEnded: false,
       pendingToolName: '',
       hasError: false,
-      summary: ''
+      summary: '',
+      lastModel: ''
     };
   }
   const lines = tail.text.split(/\r?\n/).filter(Boolean);
@@ -153,6 +232,7 @@ function readClaudeJsonlTail(filePath) {
   let pendingToolName = '';
   let hasError = false;
   let summary = '';
+  let lastModel = '';
 
   for (let i = lines.length - 1; i >= 0; i--) {
     let o;
@@ -163,6 +243,10 @@ function readClaudeJsonlTail(filePath) {
     }
     const ts = parseIsoMs(o.timestamp);
     if (ts && ts > lastTsMs) lastTsMs = ts;
+
+    if (!lastModel && o.type === 'assistant' && o.message && o.message.model) {
+      lastModel = String(o.message.model);
+    }
 
     if (o.type === 'system' && o.subtype === 'stop_hook_summary') {
       if (!endedDecided) {
@@ -216,7 +300,7 @@ function readClaudeJsonlTail(filePath) {
       }
     }
 
-    if (lastTsMs && summary && endedDecided) break;
+    if (lastTsMs && summary && endedDecided && (lastModel || i <= lines.length - 8)) break;
   }
 
   return {
@@ -227,7 +311,8 @@ function readClaudeJsonlTail(filePath) {
     isTurnEnded,
     pendingToolName,
     hasError,
-    summary
+    summary,
+    lastModel
   };
 }
 
@@ -347,7 +432,7 @@ function estimateClaudeReset(orgSamples, metric, nowMs, latestTs) {
   };
 }
 
-export function collectClaude(nowMs, proc) {
+export function collectClaude(nowMs, proc, orcaCtx = null) {
   const cutoff24h = nowMs - 24 * 3600 * 1000;
   const cutoff30m = nowMs - 30 * 60 * 1000;
   const { dataDirs, logDirs } = findClaudeDirs();
@@ -633,14 +718,32 @@ export function collectClaude(nowMs, proc) {
     });
   }
 
-  // G. Desktop Code tab & Local Cowork JSONs + ~/.claude CLI files
-  const cliFiles = [
-    ...walkFiles(path.join(CLAUDE_HOME, 'projects'), 4, new Set(), name => /\.(jsonl|json)$/i.test(name) && !/\.desktop-released\.json$/i.test(name)),
-    ...walkFiles(path.join(CLAUDE_HOME, 'sessions'), 4, new Set(), name => /\.(jsonl|json)$/i.test(name) && !/\.desktop-released\.json$/i.test(name))
-  ];
+  // G. Desktop Code tab & Local Cowork JSONs + ~/.claude & Orca profile CLI files
+  const claudeHomes = getClaudeHomes(orcaCtx);
+  const cliFiles = [];
+  const seenCliPathKeys = new Set();
+  for (const cHome of claudeHomes) {
+    for (const cf of walkFiles(path.join(cHome, 'projects'), 5, new Set(), name => /\.jsonl$/i.test(name) && !/^history\.jsonl$/i.test(name))) {
+      const key = process.platform === 'win32' ? cf.fp.toLowerCase() : cf.fp;
+      if (seenCliPathKeys.has(key)) continue;
+      seenCliPathKeys.add(key);
+      cliFiles.push(cf);
+    }
+    for (const cf of walkFiles(path.join(cHome, 'sessions'), 4, new Set(), name => /\.(jsonl|json)$/i.test(name) && !/\.desktop-released\.json$/i.test(name))) {
+      const key = process.platform === 'win32' ? cf.fp.toLowerCase() : cf.fp;
+      if (seenCliPathKeys.has(key)) continue;
+      seenCliPathKeys.add(key);
+      cliFiles.push(cf);
+    }
+  }
+  cliFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+
   const cliJsonlById = new Map();
   for (const cf of cliFiles) {
-    if (/\.jsonl$/i.test(cf.name)) cliJsonlById.set(path.basename(cf.name, '.jsonl'), cf);
+    if (/\.jsonl$/i.test(cf.name) && !/[/\\]subagents[/\\]/i.test(cf.fp)) {
+      const stem = path.basename(cf.name, '.jsonl');
+      if (!cliJsonlById.has(stem)) cliJsonlById.set(stem, cf);
+    }
   }
 
   const linkedCliIds = new Set();
@@ -714,8 +817,9 @@ export function collectClaude(nowMs, proc) {
       statusDetail = isTurnEnded || d.postTurnSummary?.status_category === 'completed' ? '완료' : `대기 (${formatRelSec(idleSec)})`;
     }
 
-    const modelStr = `${d.model || '-'}${d.effort ? ` (${d.effort})` : ''}`;
-    const cwdBase = d.cwd ? path.basename(d.cwd) : '';
+    const modelStr = `${d.model || (jsonlTail && jsonlTail.lastModel) || '-'}${d.effort ? ` (${d.effort})` : ''}`;
+    const cwdPath = d.cwd ? stripLongPrefix(d.cwd) : '';
+    const cwdBase = cwdPath ? path.basename(cwdPath) : '';
     const lastSummary = (jsonlTail && jsonlTail.summary)
       || (d.turnWrapUp && d.turnWrapUp.description)
       || (d.postTurnSummary && d.postTurnSummary.status_detail)
@@ -724,6 +828,8 @@ export function collectClaude(nowMs, proc) {
     tasks.push({
       id: sid,
       shortId: sid.slice(0, 8),
+      nativeId: d.cliSessionId || sid,
+      parentNativeId: '',
       providerId: 'claude',
       providerName: 'Claude',
       providerShort: 'Cld',
@@ -735,20 +841,38 @@ export function collectClaude(nowMs, proc) {
       statusDetail,
       summary: lastSummary,
       model: modelStr,
+      cwdPath,
       cwd: cwdBase,
       updatedMs
     });
   }
 
-  // Remaining standalone Claude CLI files
+  // Remaining standalone & subagent Claude CLI files
+  const seenCliTaskKeys = new Set();
   for (const cf of cliFiles) {
     if (cf.mtimeMs < cutoff24h) continue;
     if (/\.jsonl$/i.test(cf.name)) {
       const stem = path.basename(cf.name, '.jsonl');
-      if (linkedCliIds.has(stem)) continue;
+      const isSubagentFile = /[/\\]subagents[/\\]agent-[^/\\]+\.jsonl$/i.test(cf.fp);
+      if (!isSubagentFile && linkedCliIds.has(stem)) continue;
+
+      const head = readClaudeJsonlHead(cf.fp);
+      const isSub = isSubagentFile || head.isSidechain;
       const tail = readClaudeJsonlTail(cf.fp);
       const updatedMs = Math.max(tail.lastTsMs || 0, tail.mtimeMs || cf.mtimeMs);
       if (updatedMs < cutoff24h) continue;
+
+      const dirAboveSub = isSubagentFile ? path.basename(path.dirname(path.dirname(cf.fp))) : '';
+      const parentNativeId = isSub ? (head.sessionId || dirAboveSub) : '';
+      const taskKey = isSub ? `sub:${parentNativeId}:${head.agentId || stem}` : `cli:${stem}`;
+      if (seenCliTaskKeys.has(taskKey)) continue;
+      seenCliTaskKeys.add(taskKey);
+
+      const meta = isSubagentFile ? readJsonSafe(path.join(path.dirname(cf.fp), `${stem}.meta.json`)) : null;
+      const customTitleObj = !isSub ? readJsonSafe(path.join(path.dirname(cf.fp), stem, 'custom-title.json')) : null;
+      const customTitle = customTitleObj ? (customTitleObj.customTitle || customTitleObj.title || '') : '';
+
+      const isTurnEnded = tail.isTurnEnded || Boolean(meta && meta.finished === true);
       const idleSec = Math.max(0, Math.floor((nowMs - updatedMs) / 1000));
       const isAskTool = /AskUserQuestion|ExitPlanMode|permission/i.test(tail.pendingToolName || '');
 
@@ -757,32 +881,43 @@ export function collectClaude(nowMs, proc) {
       if (tail.hasError) {
         status = 'error';
         statusDetail = 'CLI 오류';
-      } else if (!tail.isTurnEnded && isAskTool && idleSec <= 3600) {
+      } else if (!isTurnEnded && isAskTool && idleSec <= 3600) {
         status = 'approval';
         statusDetail = `승인/응답 대기 (${tail.pendingToolName})`;
-      } else if (!tail.isTurnEnded && idleSec <= 300) {
+      } else if (!isTurnEnded && idleSec <= 300) {
         status = 'running';
-        statusDetail = `CLI 작업 중 (${formatRelSec(idleSec)})`;
-      } else if (!tail.isTurnEnded && idleSec <= 1800) {
+        statusDetail = `${isSub ? '서브에이전트 작업 중' : 'CLI 작업 중'} (${formatRelSec(idleSec)})`;
+      } else if (!isTurnEnded && idleSec <= 1800) {
         status = 'paused';
         statusDetail = `보류/유휴 (${formatRelSec(idleSec)})`;
       }
 
+      const cwdPath = stripLongPrefix(head.cwd || '');
+      const cwd = cwdPath ? path.basename(cwdPath) : '';
+      const title = isSub
+        ? oneLine((meta && meta.description) || head.firstUserText || `서브에이전트 · ${stem.slice(0, 12)}`, 60)
+        : oneLine(customTitle || head.firstUserText || `Claude CLI · ${stem.slice(0, 8)}`, 60);
+      const model = (meta && meta.model) || tail.lastModel || 'Claude CLI';
+
       tasks.push({
-        id: `cli:${stem}`,
+        id: taskKey,
         shortId: stem.slice(0, 8),
+        nativeId: isSub ? `${parentNativeId}:${head.agentId || stem}` : stem,
+        parentNativeId,
         providerId: 'claude',
         providerName: 'Claude',
         providerShort: 'Cld',
         providerColor: '#D97757',
-        title: `Claude CLI · ${stem.slice(0, 8)}`,
-        isSubagent: false,
+        title,
+        isSubagent: isSub,
+        subagentRole: (meta && meta.agentType) || '',
         status,
         statusLabel: STATUS_LABEL[status],
         statusDetail,
         summary: tail.summary || `${formatBytes(cf.size)}`,
-        model: 'Claude CLI',
-        cwd: path.basename(path.dirname(cf.fp)),
+        model,
+        cwdPath,
+        cwd,
         updatedMs
       });
     } else if (/\.json$/i.test(cf.name)) {
@@ -790,9 +925,12 @@ export function collectClaude(nowMs, proc) {
       if (obj && obj.sessionId && (linkedCliIds.has(obj.sessionId) || cliJsonlById.has(obj.sessionId))) continue;
       const idleSec = Math.max(0, Math.floor((nowMs - cf.mtimeMs) / 1000));
       const status = idleSec <= 300 ? 'running' : (idleSec <= 1800 ? 'paused' : 'done');
+      const cwdPath = obj && obj.cwd ? stripLongPrefix(obj.cwd) : '';
       tasks.push({
         id: `clijson:${cf.name}`,
         shortId: path.basename(cf.name, '.json').slice(0, 8),
+        nativeId: (obj && obj.sessionId) || '',
+        parentNativeId: '',
         providerId: 'claude',
         providerName: 'Claude',
         providerShort: 'Cld',
@@ -804,7 +942,8 @@ export function collectClaude(nowMs, proc) {
         statusDetail: STATUS_LABEL[status],
         summary: obj && obj.cwd ? `작업폴더: ${obj.cwd}` : `세션 파일 (${formatBytes(cf.size)})`,
         model: 'Claude CLI',
-        cwd: obj && obj.cwd ? path.basename(obj.cwd) : '',
+        cwdPath,
+        cwd: cwdPath ? path.basename(cwdPath) : '',
         updatedMs: cf.mtimeMs
       });
     }

@@ -10,7 +10,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 $script:ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:ProjectRoot = Split-Path -Parent $script:ScriptRoot
 $script:VersionFile = Join-Path $script:ProjectRoot 'version.json'
-$script:AppVersion = '1.1.0'
+$script:AppVersion = '1.2.0'
 $script:AppChannel = 'stable'
 try {
     if (Test-Path -LiteralPath $script:VersionFile) {
@@ -534,11 +534,20 @@ function Test-IsButtonDescendant($source, $stopAt) {
                 </Grid>
 
                 <!-- Provider Quota Strip -->
-                <TextBlock Text="프로바이더 · 잔여 사용량" Foreground="#94A3B8" FontSize="10.5" FontWeight="SemiBold" Margin="2,0,0,5"/>
+                <Grid Margin="2,0,0,5">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="프로바이더 · 잔여 사용량" Foreground="#94A3B8" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <Border x:Name="OrcaStatusBadge" Grid.Column="1" Visibility="Collapsed" Background="#0C2D48" BorderBrush="#38BDF8" BorderThickness="1" CornerRadius="6" Padding="6,1" VerticalAlignment="Center">
+                        <TextBlock x:Name="OrcaStatusText" Text="● Orca LIVE" Foreground="#7DD3FC" FontSize="9" FontWeight="Bold"/>
+                    </Border>
+                </Grid>
                 <WrapPanel x:Name="ProvidersPanel" Margin="0,0,0,10"/>
 
                 <!-- Filter Tabs -->
-                <Grid Margin="0,0,0,8">
+                <Grid Margin="0,0,0,6">
                     <StackPanel Orientation="Horizontal">
                         <Button x:Name="TabAll" Content="전체" Style="{StaticResource IconBtn}" Margin="0,0,5,0"/>
                         <Button x:Name="TabActive" Content="진행·대기" Style="{StaticResource IconBtn}" Margin="0,0,5,0"/>
@@ -546,6 +555,9 @@ function Test-IsButtonDescendant($source, $stopAt) {
                         <Button x:Name="TabDone" Content="완료" Style="{StaticResource IconBtn}"/>
                     </StackPanel>
                 </Grid>
+
+                <!-- Project Affiliation Filter Pills -->
+                <WrapPanel x:Name="ProjectsFilterPanel" Visibility="Collapsed" Margin="0,0,0,7"/>
 
                 <!-- Task List -->
                 <ScrollViewer MaxHeight="265" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -636,6 +648,9 @@ $elBtnCharSpeaki = Get-El 'BtnCharSpeaki'
 $elBtnCharDoro = Get-El 'BtnCharDoro'
 $elPetSpeechText = Get-El 'PetSpeechText'
 $elProvidersPanel = Get-El 'ProvidersPanel'
+$elOrcaStatusBadge = Get-El 'OrcaStatusBadge'
+$elOrcaStatusText = Get-El 'OrcaStatusText'
+$elProjectsFilterPanel = Get-El 'ProjectsFilterPanel'
 $elTasksPanel = Get-El 'TasksPanel'
 $elFooterInfoText = Get-El 'FooterInfoText'
 $elBtnRefresh = Get-El 'BtnRefresh'
@@ -670,6 +685,7 @@ $script:Window.Topmost = $script:IsTopmost
 $script:IsExpanded = $false
 $script:CurrentState = 'idle'
 $script:ActiveFilter = 'all'
+$script:ActiveProjectFilter = 'all'
 $script:LatestSnapshot = $null
 $script:SeenAlerts = New-Object 'System.Collections.Generic.HashSet[string]'
 $script:IsFirstSnapshot = $true
@@ -892,6 +908,15 @@ function Render-Dashboard {
     $elPetSpeechText.Text = $snap.petSpeech
     $elFooterInfoText.Text = "v$($script:AppVersion) · 갱신: $($snap.generatedAtKst.Substring(11, 8)) KST · ${IntervalSeconds}초 주기 · 무토큰"
 
+    if ($snap.orca -and $snap.orca.available -and ($snap.orca.running -or [int]$snap.orca.liveSessionCount -gt 0)) {
+        $elOrcaStatusBadge.Visibility = 'Visible'
+        $liveCnt = [int]$snap.orca.liveSessionCount
+        $elOrcaStatusText.Text = if ($liveCnt -gt 0) { "● Orca LIVE · ${liveCnt}세션" } else { '● Orca ON' }
+        $elOrcaStatusBadge.ToolTip = "Orca IDE 연동 활성 · 워크스페이스 $($snap.orca.workspaceCount)개 · 라이브 세션 ${liveCnt}개"
+    } else {
+        $elOrcaStatusBadge.Visibility = 'Collapsed'
+    }
+
     # Providers Strip
     $elProvidersPanel.Children.Clear()
     foreach ($p in $snap.providers) {
@@ -1023,17 +1048,80 @@ function Render-Dashboard {
         $elProvidersPanel.Children.Add($card) | Out-Null
     }
 
+    # Project Affiliation Filter Pills
+    $elProjectsFilterPanel.Children.Clear()
+    $projList = @()
+    if ($snap.projects) { $projList = @($snap.projects) }
+    if ($script:ActiveProjectFilter -ne 'all') {
+        $stillExists = $false
+        foreach ($pr in $projList) {
+            if ($pr.key -eq $script:ActiveProjectFilter) { $stillExists = $true; break }
+        }
+        if (-not $stillExists) { $script:ActiveProjectFilter = 'all' }
+    }
+    if ($projList.Count -ge 1) {
+        $elProjectsFilterPanel.Visibility = 'Visible'
+        $pillStyle = $script:Window.FindResource('CharPillBtn')
+        $addProjPill = {
+            param([string]$key, [string]$label, [string]$tip, [bool]$isAlert)
+            $btn = New-Object System.Windows.Controls.Button
+            $btn.Style = $pillStyle
+            $btn.Content = $label
+            $btn.ToolTip = $tip
+            $btn.Margin = New-Object System.Windows.Thickness(0, 0, 4, 4)
+            $isSelected = ($script:ActiveProjectFilter -eq $key)
+            if ($isSelected) {
+                $btn.Background = New-Brush '#0369A1'
+                $btn.BorderBrush = New-Brush '#38BDF8'
+                $btn.Foreground = New-Brush '#FFFFFF'
+            } elseif ($isAlert) {
+                $btn.Background = New-Brush '#3B280D'
+                $btn.BorderBrush = New-Brush '#F59E0B'
+                $btn.Foreground = New-Brush '#FCD34D'
+            } else {
+                $btn.Background = New-Brush '#131F33'
+                $btn.BorderBrush = New-Brush '#243247'
+                $btn.Foreground = New-Brush '#94A3B8'
+            }
+            $btn.Tag = $key
+            $btn.Add_Click({
+                param($sender, $e)
+                $k = [string]$sender.Tag
+                if ($k -ne 'all' -and $script:ActiveProjectFilter -eq $k) {
+                    $script:ActiveProjectFilter = 'all'
+                } else {
+                    $script:ActiveProjectFilter = $k
+                }
+                Render-Dashboard
+            })
+            $elProjectsFilterPanel.Children.Add($btn) | Out-Null
+        }
+        & $addProjPill 'all' '전체 프로젝트' '모든 프로젝트 작업 보기' $false
+        foreach ($pr in ($projList | Select-Object -First 8)) {
+            $shortName = if ($pr.name.Length -gt 16) { $pr.name.Substring(0, 15) + '…' } else { $pr.name }
+            $act = [int]$pr.activeCount
+            $tot = [int]$pr.totalCount
+            $lbl = if ($act -gt 0) { "● ${shortName} (${act}/${tot})" } else { "${shortName} (${tot})" }
+            $provJoined = if ($pr.providers) { ($pr.providers -join ', ') } else { '' }
+            $tip = "$($pr.name) · 활성 ${act} / 전체 ${tot} · 서브에이전트 $($pr.subagentCount)건" + $(if ($provJoined) { " ($provJoined)" } else { '' })
+            & $addProjPill $pr.key $lbl $tip ([int]$pr.alertCount -gt 0)
+        }
+    } else {
+        $elProjectsFilterPanel.Visibility = 'Collapsed'
+    }
+
     # Tasks List
     $elTasksPanel.Children.Clear()
     $filtered = @()
     foreach ($t in $snap.tasks) {
-        $include = switch ($script:ActiveFilter) {
+        $includeStatus = switch ($script:ActiveFilter) {
             'active' { $t.status -eq 'running' -or $t.status -eq 'paused' }
             'alert'  { $t.status -eq 'approval' -or $t.status -eq 'error' }
             'done'   { $t.status -eq 'done' }
             default  { $true }
         }
-        if ($include) { $filtered += $t }
+        $includeProj = ($script:ActiveProjectFilter -eq 'all') -or ($t.projectKey -eq $script:ActiveProjectFilter)
+        if ($includeStatus -and $includeProj) { $filtered += $t }
     }
 
     if ($filtered.Count -eq 0) {
@@ -1047,7 +1135,7 @@ function Render-Dashboard {
         return
     }
 
-    foreach ($t in ($filtered | Select-Object -First 25)) {
+    foreach ($t in ($filtered | Select-Object -First 40)) {
         $stTheme = Get-StateTheme $t.status
         $tCard = New-Object System.Windows.Controls.Border
         $tCard.Background = New-Brush '#111C2E'
@@ -1090,6 +1178,21 @@ function Render-Dashboard {
         $provPill.Child = $provTxt
         $leftTags.Children.Add($provPill) | Out-Null
 
+        if ($t.orcaManaged) {
+            $orcaPill = New-Object System.Windows.Controls.Border
+            $orcaPill.Background = New-Brush '#0C2D48'
+            $orcaPill.BorderBrush = New-Brush '#0284C7'
+            $orcaPill.BorderThickness = New-Object System.Windows.Thickness(1)
+            $orcaPill.CornerRadius = New-Object System.Windows.CornerRadius(6)
+            $orcaPill.Padding = New-Object System.Windows.Thickness(5, 1, 5, 1)
+            $orcaTxt = New-Object System.Windows.Controls.TextBlock
+            $orcaTxt.Text = if ($t.orcaLive) { 'ORCA LIVE' } else { 'ORCA' }
+            $orcaTxt.Foreground = New-Brush '#7DD3FC'
+            $orcaTxt.FontSize = 9; $orcaTxt.FontWeight = 'Bold'
+            $orcaPill.Child = $orcaTxt
+            $leftTags.Children.Add($orcaPill) | Out-Null
+        }
+
         $topRow.Children.Add($leftTags) | Out-Null
 
         $relTxt = New-Object System.Windows.Controls.TextBlock
@@ -1100,18 +1203,34 @@ function Render-Dashboard {
         $topRow.Children.Add($relTxt) | Out-Null
         $tsp.Children.Add($topRow) | Out-Null
 
+        # Project / Parent affiliation row
+        if ($t.projectLabel) {
+            $projLine = New-Object System.Windows.Controls.TextBlock
+            $projLine.Text = if ($t.isSubagent -and $t.parentTitle) {
+                "↳ 📁 $($t.projectLabel) · 상위: $($t.parentTitle)"
+            } else {
+                "📁 $($t.projectLabel)"
+            }
+            $projLine.Foreground = New-Brush $(if ($t.isOrcaProject) { '#38BDF8' } else { '#94A3B8' })
+            $projLine.FontSize = 10
+            $projLine.FontWeight = 'SemiBold'
+            $projLine.Margin = New-Object System.Windows.Thickness(0, 4, 0, 0)
+            $projLine.TextTrimming = 'CharacterEllipsis'
+            $tsp.Children.Add($projLine) | Out-Null
+        }
+
         # Title
         $titleTxt = New-Object System.Windows.Controls.TextBlock
         $titleTxt.Text = $t.title
         $titleTxt.Foreground = New-Brush '#F8FAFC'
         $titleTxt.FontSize = 12; $titleTxt.FontWeight = 'SemiBold'
-        $titleTxt.Margin = New-Object System.Windows.Thickness(0, 4, 0, 2)
+        $titleTxt.Margin = New-Object System.Windows.Thickness(0, $(if ($t.projectLabel) { 2 } else { 4 }), 0, 2)
         $titleTxt.TextTrimming = 'CharacterEllipsis'
         $tsp.Children.Add($titleTxt) | Out-Null
 
         # Status detail + model
         $metaTxt = New-Object System.Windows.Controls.TextBlock
-        $cwdPart = if ($t.cwd) { " · $($t.cwd)" } else { '' }
+        $cwdPart = if ($t.cwd -and $t.cwd -ne $t.projectName -and $t.cwd -ne $t.projectLabel) { " · $($t.cwd)" } else { '' }
         $metaTxt.Text = "$($t.statusDetail) · $($t.model)$cwdPart"
         $metaTxt.Foreground = New-Brush '#94A3B8'
         $metaTxt.FontSize = 10
@@ -1128,6 +1247,12 @@ function Render-Dashboard {
         $sumTxt.MaxHeight = 32
         $sumTxt.TextTrimming = 'CharacterEllipsis'
         $tsp.Children.Add($sumTxt) | Out-Null
+
+        $tipLines = @($t.title)
+        if ($t.projectLabel) { $tipLines += "프로젝트: $($t.projectLabel)" }
+        if ($t.parentTitle) { $tipLines += "상위 작업: $($t.parentTitle)" }
+        if ($t.summary) { $tipLines += $t.summary }
+        $tCard.ToolTip = ($tipLines -join "`n")
 
         $tCard.Child = $tsp
         $elTasksPanel.Children.Add($tCard) | Out-Null
@@ -1181,12 +1306,12 @@ function Apply-Snapshot($snap) {
 $script:PollScript = {
     param($NodeExe, $CollectorPath)
     $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-        $_.Name -match '^(codex|ChatGPT|claude|cowork-svc|Antigravity|agy|language_server|cursor|ollama|lm-studio|windsurf|gemini|aider|opencode)\.exe$'
+        $_.Name -match '^(codex|ChatGPT|claude|cowork-svc|Antigravity|agy|language_server|Orca|cursor|ollama|lm-studio|windsurf|gemini|aider|opencode)\.exe$'
     }
     $summary = @{
         codexAppCount = 0; codexAppServerPids = @(); codexExecServerPids = @(); codexCliOtherPids = @();
         claudeDesktopCount = 0; claudeCliPids = @(); coworkSvcPids = @();
-        antigravityCount = 0; agyCliPids = @(); languageServerCount = 0;
+        antigravityCount = 0; agyCliPids = @(); languageServerCount = 0; orcaCount = 0;
         otherAiProcs = @()
     }
     foreach ($p in $procs) {
@@ -1203,6 +1328,7 @@ $script:PollScript = {
         elseif ($p.Name -eq 'Antigravity.exe') { $summary.antigravityCount++ }
         elseif ($p.Name -eq 'agy.exe') { $summary.agyCliPids += [int]$p.ProcessId }
         elseif ($p.Name -eq 'language_server.exe') { $summary.languageServerCount++ }
+        elseif ($p.Name -eq 'Orca.exe') { $summary.orcaCount++ }
         else { $summary.otherAiProcs += @{ name = $p.Name; pid = [int]$p.ProcessId } }
     }
 

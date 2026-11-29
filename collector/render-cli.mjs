@@ -11,12 +11,12 @@ function readVersionMeta() {
     const vp = path.join(__dirname, '..', 'version.json');
     if (fs.existsSync(vp)) {
       const obj = JSON.parse(fs.readFileSync(vp, 'utf8'));
-      const version = String(obj.version || '1.1.0');
+      const version = String(obj.version || '1.2.0');
       const isBeta = String(obj.channel || 'stable').toLowerCase() === 'beta';
       return { version, isBeta };
     }
   } catch {}
-  return { version: '1.1.0', isBeta: false };
+  return { version: '1.2.0', isBeta: false };
 }
 
 const STATE_ICON = {
@@ -48,6 +48,22 @@ function render() {
     console.log(`  - ${p.name.padEnd(12, ' ')} [${p.processDetail}]  ${qText}${noteTxt}`);
   }
 
+  if (data.orca && data.orca.available) {
+    const orcaState = data.orca.running
+      ? `실행 중 · 라이브 세션 ${data.orca.liveSessionCount}개`
+      : '대기 중';
+    console.log(`\n[Orca IDE 프로젝트별 현황] (${orcaState})`);
+    const orcaProjects = (data.projects || []).filter(p => p.isOrca);
+    if (orcaProjects.length === 0) {
+      console.log('  추적된 Orca 프로젝트 작업이 없습니다.');
+    } else {
+      for (const proj of orcaProjects) {
+        const provTxt = proj.providers && proj.providers.length ? ` (${proj.providers.join(', ')})` : '';
+        console.log(`  - ${proj.name}: 활성 ${proj.activeCount} / 전체 ${proj.totalCount}${provTxt}`);
+      }
+    }
+  }
+
   const active = data.tasks.filter(t => t.status !== 'done');
   console.log(`\n[진행·대기·오류 작업 (${active.length}건)]`);
   if (active.length === 0) {
@@ -56,8 +72,14 @@ function render() {
     for (const t of active.slice(0, 15)) {
       const icon = STATE_ICON[t.status] || '·';
       const sub = t.isSubagent ? '[서브] ' : '';
-      console.log(`  ${icon} [${t.providerName}] ${sub}${t.title}  (${t.statusLabel} · ${t.updatedRel})`);
-      console.log(`    상태: ${t.statusDetail} | 모델: ${t.model}${t.cwd ? ` | 폴더: ${t.cwd}` : ''}`);
+      const projTag = t.projectLabel ? ` [소속: ${oneLine(t.projectLabel, 30)}]` : '';
+      const liveTag = t.orcaLive ? ' [LIVE]' : '';
+      console.log(`  ${icon} [${t.providerName}]${projTag}${liveTag} ${sub}${t.title}  (${t.statusLabel} · ${t.updatedRel})`);
+      const showCwd = t.cwd && t.cwd !== t.projectName && t.cwd !== t.projectLabel;
+      console.log(`    상태: ${t.statusDetail} | 모델: ${t.model}${showCwd ? ` | 폴더: ${t.cwd}` : ''}`);
+      if (t.isSubagent && t.parentTitle) {
+        console.log(`    상위: ${oneLine(t.parentTitle, 64)}`);
+      }
       console.log(`    작업: ${oneLine(t.summary, 96)}`);
     }
   }
@@ -68,7 +90,12 @@ function render() {
     console.log('  없음');
   } else {
     for (const t of done.slice(0, 6)) {
-      console.log(`  ✓ [${t.providerName}] ${oneLine(t.title, 48)} (${t.statusDetail}, ${t.updatedRel})`);
+      const sub = t.isSubagent ? '[서브] ' : '';
+      const projTag = t.projectLabel ? ` [소속: ${oneLine(t.projectLabel, 26)}]` : '';
+      console.log(`  ✓ [${t.providerName}]${projTag} ${sub}${oneLine(t.title, 44)} (${t.statusDetail}, ${t.updatedRel})`);
+      if (t.isSubagent && t.parentTitle) {
+        console.log(`    상위: ${oneLine(t.parentTitle, 64)}`);
+      }
       console.log(`    ${oneLine(t.summary, 96)}`);
     }
   }

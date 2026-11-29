@@ -40,5 +40,6 @@
 
 - **OpenAI Codex**: `~/.codex/` (`state_5.sqlite`, `logs_2.sqlite`, `goals_1.sqlite`, `sessions/`)
 - **Anthropic Claude**: `~/Library/Application Support/Claude/`, `~/Library/Logs/Claude/`, `~/.claude/`
-- **Google Antigravity**: `~/.gemini/antigravity/` (`conversation_summaries.db`, `brain/*/transcript.jsonl`)
+- **Google Antigravity**: `~/.gemini/antigravity/`, `~/.gemini/antigravity-cli/` (`conversation_summaries.db`, `brain/*/transcript.jsonl`)
+- **Orca IDE (프로젝트·서브에이전트 소속 연동)**: `~/Library/Application Support/orca/` (`agent-session-domain.db`, `profile-state.db`, `orchestration.db`) 및 `~/.orca/bots/`
 - **기타 AI / 외부 연동**: 실행 중인 프로세스(`Cursor`, `Ollama`, `LM Studio`, `Windsurf`, `Gemini CLI`, `Aider`, `OpenCode`) 자동 감지 + `~/.ai-desk-pet/external/*.json` 파일 연동

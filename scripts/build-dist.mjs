@@ -168,7 +168,7 @@ function parseArgs(argv) {
 }
 
 function loadDefaultManifest() {
-  const def = { version: '1.1.0', channel: 'stable', releasedAt: new Date().toISOString().slice(0, 10) };
+  const def = { version: '1.2.0', channel: 'stable', releasedAt: new Date().toISOString().slice(0, 10) };
   try {
     if (fs.existsSync(VERSION_PATH)) {
       const obj = JSON.parse(fs.readFileSync(VERSION_PATH, 'utf8'));
@@ -182,7 +182,7 @@ function main() {
   const manifest = loadDefaultManifest();
   const cli = parseArgs(process.argv.slice(2));
   const channel = cli.channel === 'beta' ? 'beta' : (cli.channel === 'stable' ? 'stable' : (manifest.channel === 'beta' ? 'beta' : 'stable'));
-  const version = (cli.version || manifest.version || '1.1.0').replace(/^v/i, '');
+  const version = (cli.version || manifest.version || '1.2.0').replace(/^v/i, '');
   const releasedAt = manifest.releasedAt || new Date().toISOString().slice(0, 10);
 
   // Verify Windows AiDeskPet.ps1 has UTF-8 BOM before packing

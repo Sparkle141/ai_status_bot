@@ -31,6 +31,19 @@ export function stripLongPrefix(p) {
   return String(p || '').replace(/^\\\\\?\\/, '');
 }
 
+export function normalizeFsPath(rawPath) {
+  let s = stripLongPrefix(rawPath).trim();
+  if (!s) return '';
+  s = s.replace(/\\/g, '/').replace(/\/+/g, '/');
+  if (s.length > 1 && !/^[a-zA-Z]:\/$/.test(s)) {
+    s = s.replace(/\/+$/, '');
+  }
+  if (process.platform === 'win32') {
+    s = s.toLowerCase();
+  }
+  return s;
+}
+
 export function toKstDate(ms) {
   return new Date((Number(ms) || 0) + 9 * 3600 * 1000);
 }
@@ -209,6 +222,7 @@ export function detectMacProcesses() {
     antigravityCount: 0,
     agyCliPids: [],
     languageServerCount: 0,
+    orcaCount: 0,
     otherAiProcs: []
   };
   try {
@@ -242,6 +256,8 @@ export function detectMacProcesses() {
         summary.agyCliPids.push(pid);
       } else if (comm.includes('language_server') && full.includes('antigravity')) {
         summary.languageServerCount++;
+      } else if (full.includes('/orca.app/') || comm === 'orca') {
+        summary.orcaCount++;
       } else if (comm === 'cursor' || full.includes('/cursor.app/')) {
         summary.otherAiProcs.push({ name: 'cursor', pid });
       } else if (comm === 'ollama') {
@@ -262,6 +278,42 @@ export function detectMacProcesses() {
     // Ignore ps lookup error
   }
   return summary;
+}
+
+export function readHeadUtf8(filePath, maxBytes = 16384) {
+  const cleanPath = stripLongPrefix(filePath);
+  if (!cleanPath) {
+    return { exists: false, size: 0, mtimeMs: 0, text: '', truncated: false };
+  }
+  let fd = null;
+  try {
+    fd = fs.openSync(cleanPath, 'r');
+    const fst = fs.fstatSync(fd);
+    const readBytes = Math.min(fst.size, maxBytes);
+    let text = '';
+    if (readBytes > 0) {
+      const buf = Buffer.alloc(readBytes);
+      fs.readSync(fd, buf, 0, readBytes, 0);
+      text = buf.toString('utf8');
+    }
+    return {
+      exists: true,
+      size: fst.size,
+      mtimeMs: fst.mtimeMs,
+      text,
+      truncated: fst.size > readBytes
+    };
+  } catch {
+    return { exists: false, size: 0, mtimeMs: 0, text: '', truncated: false };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close error
+      }
+    }
+  }
 }
 
 export function readTailUtf8(filePath, maxBytes = 65536) {

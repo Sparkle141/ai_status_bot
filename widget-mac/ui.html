@@ -289,11 +289,53 @@
     line-height: 1.4;
     word-break: break-word;
   }
+  .section-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 0 0 5px 2px;
+  }
   .section-label {
     font-size: 10.5px;
     font-weight: 600;
     color: #94A3B8;
-    margin: 0 0 5px 2px;
+  }
+  .orca-badge {
+    background: #0C2D48;
+    border: 1px solid #38BDF8;
+    color: #7DD3FC;
+    border-radius: 6px;
+    padding: 1px 6px;
+    font-size: 9px;
+    font-weight: 700;
+  }
+  .project-filters {
+    display: none;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 7px;
+  }
+  .proj-pill {
+    background: #131F33;
+    color: #94A3B8;
+    border: 1px solid #243247;
+    border-radius: 6px;
+    padding: 2px 7px;
+    font-size: 9.5px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .proj-pill:hover { background: #1E293B; }
+  .proj-pill.active {
+    background: #0369A1;
+    border-color: #38BDF8;
+    color: #FFFFFF;
+  }
+  .proj-pill.alert {
+    background: #3B280D;
+    border-color: #F59E0B;
+    color: #FCD34D;
   }
   .providers-grid {
     display: flex;
@@ -411,6 +453,25 @@
   .tag-prov {
     background: #1E293B;
     font-weight: 600;
+  }
+  .tag-orca {
+    background: #0C2D48;
+    border: 1px solid #0284C7;
+    color: #7DD3FC;
+    font-weight: 700;
+    font-size: 9px;
+  }
+  .task-project {
+    font-size: 10px;
+    font-weight: 600;
+    color: #38BDF8;
+    margin-top: 4px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .task-project.non-orca {
+    color: #94A3B8;
   }
   .task-rel {
     font-size: 9.5px;
@@ -672,7 +733,10 @@
       </div>
     </div>
 
-    <div class="section-label">프로바이더 · 잔여 사용량</div>
+    <div class="section-row">
+      <div class="section-label">프로바이더 · 잔여 사용량</div>
+      <span class="orca-badge" id="orcaStatusBadge" style="display:none">● Orca LIVE</span>
+    </div>
     <div class="providers-grid" id="providersPanel"></div>
 
     <div class="tabs" id="filterTabs">
@@ -681,6 +745,8 @@
       <button class="btn" data-filter="alert">승인·오류 (0)</button>
       <button class="btn" data-filter="done">완료 (0)</button>
     </div>
+
+    <div class="project-filters" id="projectFiltersPanel"></div>
 
     <div class="tasks-scroll" id="tasksPanel"></div>
 
@@ -729,9 +795,10 @@ const CHAR_META = {
 const isNativeMac = Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pet);
 let latestData = null;
 let activeFilter = 'all';
+let activeProjectFilter = 'all';
 let isExpanded = !isNativeMac; // Browser preview opens expanded; native Mac pet starts compact
 let prefs = { topmost: true, muted: false, character: 'robot' };
-let appMeta = { version: '1.1.0', channel: 'stable', isBeta: false };
+let appMeta = { version: '1.2.0', channel: 'stable', isBeta: false };
 let currentState = 'idle';
 
 function postNative(payload) {
@@ -880,6 +947,17 @@ function renderDashboard() {
   document.getElementById('petSpeechText').textContent = latestData.petSpeech || '';
   document.getElementById('footerInfoText').textContent = `v${appMeta.version} · 갱신: ${(latestData.generatedAtKst || '').slice(11, 19)} KST · 4초 주기 · 무토큰`;
 
+  const orcaEl = document.getElementById('orcaStatusBadge');
+  const orca = latestData.orca || {};
+  if (orca.available && (orca.running || Number(orca.liveSessionCount || 0) > 0)) {
+    const liveCnt = Number(orca.liveSessionCount || 0);
+    orcaEl.style.display = '';
+    orcaEl.textContent = liveCnt > 0 ? `● Orca LIVE · ${liveCnt}세션` : '● Orca ON';
+    orcaEl.title = `Orca IDE 연동 활성 · 워크스페이스 ${orca.workspaceCount || 0}개 · 라이브 세션 ${liveCnt}개`;
+  } else {
+    orcaEl.style.display = 'none';
+  }
+
   const provEl = document.getElementById('providersPanel');
   provEl.innerHTML = (latestData.providers || []).map(p => {
     const q = p.quota || {};
@@ -921,12 +999,49 @@ function renderDashboard() {
       </div>`;
   }).join('');
 
+  const projEl = document.getElementById('projectFiltersPanel');
+  const projList = Array.isArray(latestData.projects) ? latestData.projects : [];
+  if (activeProjectFilter !== 'all' && !projList.some(pr => pr.key === activeProjectFilter)) {
+    activeProjectFilter = 'all';
+  }
+  if (projList.length >= 1) {
+    projEl.style.display = 'flex';
+    const pillsHtml = [
+      `<button class="proj-pill${activeProjectFilter === 'all' ? ' active' : ''}" data-proj="all" title="모든 프로젝트 작업 보기">전체 프로젝트</button>`
+    ];
+    for (const pr of projList.slice(0, 8)) {
+      const shortName = pr.name.length > 16 ? pr.name.slice(0, 15) + '…' : pr.name;
+      const act = Number(pr.activeCount || 0);
+      const tot = Number(pr.totalCount || 0);
+      const lbl = act > 0 ? `● ${shortName} (${act}/${tot})` : `${shortName} (${tot})`;
+      const isSel = activeProjectFilter === pr.key;
+      const cls = isSel ? 'proj-pill active' : (Number(pr.alertCount || 0) > 0 ? 'proj-pill alert' : 'proj-pill');
+      const provTxt = Array.isArray(pr.providers) && pr.providers.length ? ` (${pr.providers.join(', ')})` : '';
+      const tip = `${pr.name} · 활성 ${act} / 전체 ${tot} · 서브에이전트 ${pr.subagentCount || 0}건${provTxt}`;
+      pillsHtml.push(`<button class="${cls}" data-proj="${esc(pr.key)}" title="${esc(tip)}">${esc(lbl)}</button>`);
+    }
+    projEl.innerHTML = pillsHtml.join('');
+    projEl.querySelectorAll('button').forEach(btn => {
+      btn.onclick = () => {
+        const k = btn.dataset.proj;
+        activeProjectFilter = (k !== 'all' && activeProjectFilter === k) ? 'all' : k;
+        renderDashboard();
+      };
+    });
+  } else {
+    projEl.style.display = 'none';
+    projEl.innerHTML = '';
+  }
+
   const filtered = (latestData.tasks || []).filter(t => {
-    if (activeFilter === 'active') return t.status === 'running' || t.status === 'paused';
-    if (activeFilter === 'alert') return t.status === 'approval' || t.status === 'error';
-    if (activeFilter === 'done') return t.status === 'done';
-    return true;
-  }).slice(0, 25);
+    const statusOk = activeFilter === 'active'
+      ? (t.status === 'running' || t.status === 'paused')
+      : (activeFilter === 'alert'
+        ? (t.status === 'approval' || t.status === 'error')
+        : (activeFilter === 'done' ? t.status === 'done' : true));
+    const projOk = activeProjectFilter === 'all' || t.projectKey === activeProjectFilter;
+    return statusOk && projOk;
+  }).slice(0, 40);
 
   const tasksEl = document.getElementById('tasksPanel');
   if (filtered.length === 0) {
@@ -938,17 +1053,31 @@ function renderDashboard() {
     const st = THEMES[t.status] || THEMES.idle;
     const borderCol = (t.status === 'approval' || t.status === 'error') ? st.accent : '#243247';
     const provTag = t.isSubagent ? `${t.providerName} · 서브` : t.providerName;
-    const cwdPart = t.cwd ? ` · ${t.cwd}` : '';
+    const orcaTag = t.orcaManaged
+      ? `<span class="tag tag-orca">${t.orcaLive ? 'ORCA LIVE' : 'ORCA'}</span>`
+      : '';
+    const projLineText = t.projectLabel
+      ? (t.isSubagent && t.parentTitle ? `↳ 📁 ${t.projectLabel} · 상위: ${t.parentTitle}` : `📁 ${t.projectLabel}`)
+      : '';
+    const projHtml = projLineText
+      ? `<div class="task-project${t.isOrcaProject ? '' : ' non-orca'}" title="${esc(projLineText)}">${esc(projLineText)}</div>`
+      : '';
+    const showCwd = t.cwd && t.cwd !== t.projectName && t.cwd !== t.projectLabel;
+    const cwdPart = showCwd ? ` · ${t.cwd}` : '';
+    const titleMargin = projHtml ? 'margin-top:2px;' : '';
+    const cardTip = [t.title, t.projectLabel ? `프로젝트: ${t.projectLabel}` : '', t.parentTitle ? `상위 작업: ${t.parentTitle}` : '', t.summary].filter(Boolean).join('\n');
     return `
-      <div class="task-card" style="border-color:${borderCol}">
+      <div class="task-card" style="border-color:${borderCol}" title="${esc(cardTip)}">
         <div class="task-top">
           <div class="task-tags">
             <span class="tag" style="background:${st.body};border:1px solid ${st.accent};color:${st.border}">${esc(t.statusLabel)}</span>
             <span class="tag tag-prov" style="color:${esc(t.providerColor || '#93C5FD')}">${esc(provTag)}</span>
+            ${orcaTag}
           </div>
           <span class="task-rel">${esc(t.updatedRel)}</span>
         </div>
-        <div class="task-title">${esc(t.title)}</div>
+        ${projHtml}
+        <div class="task-title" style="${titleMargin}">${esc(t.title)}</div>
         <div class="task-meta">${esc(t.statusDetail)} · ${esc(t.model)}${esc(cwdPart)}</div>
         <div class="task-summary">${esc(t.summary)}</div>
       </div>`;
