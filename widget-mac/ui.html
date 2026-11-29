@@ -309,34 +309,6 @@
     font-size: 9px;
     font-weight: 700;
   }
-  .project-filters {
-    display: none;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin-bottom: 7px;
-  }
-  .proj-pill {
-    background: #131F33;
-    color: #94A3B8;
-    border: 1px solid #243247;
-    border-radius: 6px;
-    padding: 2px 7px;
-    font-size: 9.5px;
-    font-weight: 600;
-    cursor: pointer;
-    font-family: inherit;
-  }
-  .proj-pill:hover { background: #1E293B; }
-  .proj-pill.active {
-    background: #0369A1;
-    border-color: #38BDF8;
-    color: #FFFFFF;
-  }
-  .proj-pill.alert {
-    background: #3B280D;
-    border-color: #F59E0B;
-    color: #FCD34D;
-  }
   .providers-grid {
     display: flex;
     flex-wrap: wrap;
@@ -746,8 +718,6 @@
       <button class="btn" data-filter="done">완료 (0)</button>
     </div>
 
-    <div class="project-filters" id="projectFiltersPanel"></div>
-
     <div class="tasks-scroll" id="tasksPanel"></div>
 
     <div class="footer">
@@ -795,10 +765,9 @@ const CHAR_META = {
 const isNativeMac = Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.pet);
 let latestData = null;
 let activeFilter = 'all';
-let activeProjectFilter = 'all';
 let isExpanded = !isNativeMac; // Browser preview opens expanded; native Mac pet starts compact
 let prefs = { topmost: true, muted: false, character: 'robot' };
-let appMeta = { version: '1.2.0', channel: 'stable', isBeta: false };
+let appMeta = { version: '1.2.1', channel: 'stable', isBeta: false };
 let currentState = 'idle';
 
 function postNative(payload) {
@@ -999,48 +968,11 @@ function renderDashboard() {
       </div>`;
   }).join('');
 
-  const projEl = document.getElementById('projectFiltersPanel');
-  const projList = Array.isArray(latestData.projects) ? latestData.projects : [];
-  if (activeProjectFilter !== 'all' && !projList.some(pr => pr.key === activeProjectFilter)) {
-    activeProjectFilter = 'all';
-  }
-  if (projList.length >= 1) {
-    projEl.style.display = 'flex';
-    const pillsHtml = [
-      `<button class="proj-pill${activeProjectFilter === 'all' ? ' active' : ''}" data-proj="all" title="모든 프로젝트 작업 보기">전체 프로젝트</button>`
-    ];
-    for (const pr of projList.slice(0, 8)) {
-      const shortName = pr.name.length > 16 ? pr.name.slice(0, 15) + '…' : pr.name;
-      const act = Number(pr.activeCount || 0);
-      const tot = Number(pr.totalCount || 0);
-      const lbl = act > 0 ? `● ${shortName} (${act}/${tot})` : `${shortName} (${tot})`;
-      const isSel = activeProjectFilter === pr.key;
-      const cls = isSel ? 'proj-pill active' : (Number(pr.alertCount || 0) > 0 ? 'proj-pill alert' : 'proj-pill');
-      const provTxt = Array.isArray(pr.providers) && pr.providers.length ? ` (${pr.providers.join(', ')})` : '';
-      const tip = `${pr.name} · 활성 ${act} / 전체 ${tot} · 서브에이전트 ${pr.subagentCount || 0}건${provTxt}`;
-      pillsHtml.push(`<button class="${cls}" data-proj="${esc(pr.key)}" title="${esc(tip)}">${esc(lbl)}</button>`);
-    }
-    projEl.innerHTML = pillsHtml.join('');
-    projEl.querySelectorAll('button').forEach(btn => {
-      btn.onclick = () => {
-        const k = btn.dataset.proj;
-        activeProjectFilter = (k !== 'all' && activeProjectFilter === k) ? 'all' : k;
-        renderDashboard();
-      };
-    });
-  } else {
-    projEl.style.display = 'none';
-    projEl.innerHTML = '';
-  }
-
   const filtered = (latestData.tasks || []).filter(t => {
-    const statusOk = activeFilter === 'active'
-      ? (t.status === 'running' || t.status === 'paused')
-      : (activeFilter === 'alert'
-        ? (t.status === 'approval' || t.status === 'error')
-        : (activeFilter === 'done' ? t.status === 'done' : true));
-    const projOk = activeProjectFilter === 'all' || t.projectKey === activeProjectFilter;
-    return statusOk && projOk;
+    if (activeFilter === 'active') return t.status === 'running' || t.status === 'paused';
+    if (activeFilter === 'alert') return t.status === 'approval' || t.status === 'error';
+    if (activeFilter === 'done') return t.status === 'done';
+    return true;
   }).slice(0, 40);
 
   const tasksEl = document.getElementById('tasksPanel');

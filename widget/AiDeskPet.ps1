@@ -10,7 +10,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 $script:ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:ProjectRoot = Split-Path -Parent $script:ScriptRoot
 $script:VersionFile = Join-Path $script:ProjectRoot 'version.json'
-$script:AppVersion = '1.2.0'
+$script:AppVersion = '1.2.1'
 $script:AppChannel = 'stable'
 try {
     if (Test-Path -LiteralPath $script:VersionFile) {
@@ -547,7 +547,7 @@ function Test-IsButtonDescendant($source, $stopAt) {
                 <WrapPanel x:Name="ProvidersPanel" Margin="0,0,0,10"/>
 
                 <!-- Filter Tabs -->
-                <Grid Margin="0,0,0,6">
+                <Grid Margin="0,0,0,8">
                     <StackPanel Orientation="Horizontal">
                         <Button x:Name="TabAll" Content="전체" Style="{StaticResource IconBtn}" Margin="0,0,5,0"/>
                         <Button x:Name="TabActive" Content="진행·대기" Style="{StaticResource IconBtn}" Margin="0,0,5,0"/>
@@ -555,9 +555,6 @@ function Test-IsButtonDescendant($source, $stopAt) {
                         <Button x:Name="TabDone" Content="완료" Style="{StaticResource IconBtn}"/>
                     </StackPanel>
                 </Grid>
-
-                <!-- Project Affiliation Filter Pills -->
-                <WrapPanel x:Name="ProjectsFilterPanel" Visibility="Collapsed" Margin="0,0,0,7"/>
 
                 <!-- Task List -->
                 <ScrollViewer MaxHeight="265" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -650,7 +647,6 @@ $elPetSpeechText = Get-El 'PetSpeechText'
 $elProvidersPanel = Get-El 'ProvidersPanel'
 $elOrcaStatusBadge = Get-El 'OrcaStatusBadge'
 $elOrcaStatusText = Get-El 'OrcaStatusText'
-$elProjectsFilterPanel = Get-El 'ProjectsFilterPanel'
 $elTasksPanel = Get-El 'TasksPanel'
 $elFooterInfoText = Get-El 'FooterInfoText'
 $elBtnRefresh = Get-El 'BtnRefresh'
@@ -685,7 +681,6 @@ $script:Window.Topmost = $script:IsTopmost
 $script:IsExpanded = $false
 $script:CurrentState = 'idle'
 $script:ActiveFilter = 'all'
-$script:ActiveProjectFilter = 'all'
 $script:LatestSnapshot = $null
 $script:SeenAlerts = New-Object 'System.Collections.Generic.HashSet[string]'
 $script:IsFirstSnapshot = $true
@@ -1048,80 +1043,17 @@ function Render-Dashboard {
         $elProvidersPanel.Children.Add($card) | Out-Null
     }
 
-    # Project Affiliation Filter Pills
-    $elProjectsFilterPanel.Children.Clear()
-    $projList = @()
-    if ($snap.projects) { $projList = @($snap.projects) }
-    if ($script:ActiveProjectFilter -ne 'all') {
-        $stillExists = $false
-        foreach ($pr in $projList) {
-            if ($pr.key -eq $script:ActiveProjectFilter) { $stillExists = $true; break }
-        }
-        if (-not $stillExists) { $script:ActiveProjectFilter = 'all' }
-    }
-    if ($projList.Count -ge 1) {
-        $elProjectsFilterPanel.Visibility = 'Visible'
-        $pillStyle = $script:Window.FindResource('CharPillBtn')
-        $addProjPill = {
-            param([string]$key, [string]$label, [string]$tip, [bool]$isAlert)
-            $btn = New-Object System.Windows.Controls.Button
-            $btn.Style = $pillStyle
-            $btn.Content = $label
-            $btn.ToolTip = $tip
-            $btn.Margin = New-Object System.Windows.Thickness(0, 0, 4, 4)
-            $isSelected = ($script:ActiveProjectFilter -eq $key)
-            if ($isSelected) {
-                $btn.Background = New-Brush '#0369A1'
-                $btn.BorderBrush = New-Brush '#38BDF8'
-                $btn.Foreground = New-Brush '#FFFFFF'
-            } elseif ($isAlert) {
-                $btn.Background = New-Brush '#3B280D'
-                $btn.BorderBrush = New-Brush '#F59E0B'
-                $btn.Foreground = New-Brush '#FCD34D'
-            } else {
-                $btn.Background = New-Brush '#131F33'
-                $btn.BorderBrush = New-Brush '#243247'
-                $btn.Foreground = New-Brush '#94A3B8'
-            }
-            $btn.Tag = $key
-            $btn.Add_Click({
-                param($sender, $e)
-                $k = [string]$sender.Tag
-                if ($k -ne 'all' -and $script:ActiveProjectFilter -eq $k) {
-                    $script:ActiveProjectFilter = 'all'
-                } else {
-                    $script:ActiveProjectFilter = $k
-                }
-                Render-Dashboard
-            })
-            $elProjectsFilterPanel.Children.Add($btn) | Out-Null
-        }
-        & $addProjPill 'all' '전체 프로젝트' '모든 프로젝트 작업 보기' $false
-        foreach ($pr in ($projList | Select-Object -First 8)) {
-            $shortName = if ($pr.name.Length -gt 16) { $pr.name.Substring(0, 15) + '…' } else { $pr.name }
-            $act = [int]$pr.activeCount
-            $tot = [int]$pr.totalCount
-            $lbl = if ($act -gt 0) { "● ${shortName} (${act}/${tot})" } else { "${shortName} (${tot})" }
-            $provJoined = if ($pr.providers) { ($pr.providers -join ', ') } else { '' }
-            $tip = "$($pr.name) · 활성 ${act} / 전체 ${tot} · 서브에이전트 $($pr.subagentCount)건" + $(if ($provJoined) { " ($provJoined)" } else { '' })
-            & $addProjPill $pr.key $lbl $tip ([int]$pr.alertCount -gt 0)
-        }
-    } else {
-        $elProjectsFilterPanel.Visibility = 'Collapsed'
-    }
-
     # Tasks List
     $elTasksPanel.Children.Clear()
     $filtered = @()
     foreach ($t in $snap.tasks) {
-        $includeStatus = switch ($script:ActiveFilter) {
+        $include = switch ($script:ActiveFilter) {
             'active' { $t.status -eq 'running' -or $t.status -eq 'paused' }
             'alert'  { $t.status -eq 'approval' -or $t.status -eq 'error' }
             'done'   { $t.status -eq 'done' }
             default  { $true }
         }
-        $includeProj = ($script:ActiveProjectFilter -eq 'all') -or ($t.projectKey -eq $script:ActiveProjectFilter)
-        if ($includeStatus -and $includeProj) { $filtered += $t }
+        if ($include) { $filtered += $t }
     }
 
     if ($filtered.Count -eq 0) {

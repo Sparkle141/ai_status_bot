@@ -13,7 +13,7 @@
 ### 버전별 릴리즈 및 베타 빌드 방법
 ```bash
 # 정식 릴리즈 패키징 (dist/releases/v<버전>/ + 최신 별칭 갱신)
-node scripts/build-dist.mjs --channel stable --version 1.2.0
+node scripts/build-dist.mjs --channel stable --version 1.2.1
 
 # 베타 릴리즈 패키징 (dist/beta/v<버전>/, 정식본 별칭 미변경, BETA 배지 및 별도 상태 파일 사용)
 node scripts/build-dist.mjs --channel beta --version 1.3.0-beta.1
@@ -60,7 +60,7 @@ node scripts/build-dist.mjs --channel beta --version 1.3.0-beta.1
   - 로컬 잔여 % 캐시 파일이 제공되지 않으므로 **오늘 누적 토큰 수**와 일일 자정 토큰 집계 초기화 안내를 표시
 - **Orca IDE 라이브 세션 · 프로젝트 소속 연동 (무토큰)**
   - `%APPDATA%\orca` (`agent-session-domain.db`, `profile-state.db`, `orchestration.db`, `claude-profiles/`, `codex-runtime-home/`) 및 `~/.orca/bots/`
-  - 별도 쿼터 카드 대신 `Orca LIVE` 상태 배지, 프로젝트 필터, 각 작업/서브에이전트의 Orca 프로젝트·상위 작업 소속 표시를 제공합니다.
+  - 별도 쿼터 카드 대신 `Orca LIVE` 상태 배지와 각 작업/서브에이전트 카드의 Orca 프로젝트·상위 작업 소속 표시를 제공합니다.
 - **기타 AI / 외부 연동 (Cursor, Ollama, LM Studio, Windsurf, Gemini CLI, Aider 등)**
   - 실행 중인 AI 프로세스 자동 감지
   - `%USERPROFILE%\.ai-desk-pet\external\*.json` 경로에 아래 형식의 JSON 파일을 쓰면 어떤 AI·스크립트든 위젯에 즉시 통합 표시됩니다.

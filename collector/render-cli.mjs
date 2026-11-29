@@ -11,12 +11,12 @@ function readVersionMeta() {
     const vp = path.join(__dirname, '..', 'version.json');
     if (fs.existsSync(vp)) {
       const obj = JSON.parse(fs.readFileSync(vp, 'utf8'));
-      const version = String(obj.version || '1.2.0');
+      const version = String(obj.version || '1.2.1');
       const isBeta = String(obj.channel || 'stable').toLowerCase() === 'beta';
       return { version, isBeta };
     }
   } catch {}
-  return { version: '1.2.0', isBeta: false };
+  return { version: '1.2.1', isBeta: false };
 }
 
 const STATE_ICON = {

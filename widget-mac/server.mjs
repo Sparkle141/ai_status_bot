@@ -11,7 +11,7 @@ const UI_HTML_PATH = path.join(__dirname, 'ui.html');
 const VERSION_FILE = path.join(__dirname, '..', 'version.json');
 
 function loadAppMeta() {
-  const def = { version: '1.2.0', channel: 'stable', isBeta: false };
+  const def = { version: '1.2.1', channel: 'stable', isBeta: false };
   try {
     if (fs.existsSync(VERSION_FILE)) {
       const obj = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8'));
