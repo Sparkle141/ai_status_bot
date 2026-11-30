@@ -74,7 +74,8 @@ function render() {
       const sub = t.isSubagent ? '[서브] ' : '';
       const projTag = t.projectLabel ? ` [소속: ${oneLine(t.projectLabel, 30)}]` : '';
       const liveTag = t.orcaLive ? ' [LIVE]' : '';
-      console.log(`  ${icon} [${t.providerName}]${projTag}${liveTag} ${sub}${t.title}  (${t.statusLabel} · ${t.updatedRel})`);
+      const ovTag = t.userOverride && t.userOverride.action === 'keep_error' ? ' [오류 잔류]' : '';
+      console.log(`  ${icon} [${t.providerName}]${projTag}${liveTag}${ovTag} ${sub}${t.title}  (${t.statusLabel} · ${t.updatedRel})`);
       const showCwd = t.cwd && t.cwd !== t.projectName && t.cwd !== t.projectLabel;
       console.log(`    상태: ${t.statusDetail} | 모델: ${t.model}${showCwd ? ` | 폴더: ${t.cwd}` : ''}`);
       if (t.isSubagent && t.parentTitle) {
@@ -92,7 +93,8 @@ function render() {
     for (const t of done.slice(0, 6)) {
       const sub = t.isSubagent ? '[서브] ' : '';
       const projTag = t.projectLabel ? ` [소속: ${oneLine(t.projectLabel, 26)}]` : '';
-      console.log(`  ✓ [${t.providerName}]${projTag} ${sub}${oneLine(t.title, 44)} (${t.statusDetail}, ${t.updatedRel})`);
+      const ovTag = t.userOverride && t.userOverride.action === 'done' ? ' [수동 완료]' : '';
+      console.log(`  ✓ [${t.providerName}]${projTag}${ovTag} ${sub}${oneLine(t.title, 44)} (${t.statusDetail}, ${t.updatedRel})`);
       if (t.isSubagent && t.parentTitle) {
         console.log(`    상위: ${oneLine(t.parentTitle, 64)}`);
       }

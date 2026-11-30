@@ -5,13 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectAllStatus } from '../collector/collect-ai-status.mjs';
+import { clearTaskOverride, setTaskOverride } from '../collector/overrides.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const UI_HTML_PATH = path.join(__dirname, 'ui.html');
 const VERSION_FILE = path.join(__dirname, '..', 'version.json');
 
 function loadAppMeta() {
-  const def = { version: '1.2.1', channel: 'stable', isBeta: false };
+  const def = { version: '1.3.0-beta.1', channel: 'beta', isBeta: true };
   try {
     if (fs.existsSync(VERSION_FILE)) {
       const obj = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8'));
@@ -183,6 +184,32 @@ const server = http.createServer(async (req, res) => {
     savePrefs(prefs);
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ ok: true, prefs }));
+    return;
+  }
+
+  if (req.method === 'POST' && urlPath === '/api/task-override') {
+    const body = await readJsonBody(req);
+    const taskKey = typeof body.taskKey === 'string' ? body.taskKey.trim() : '';
+    const action = typeof body.action === 'string' ? body.action.trim() : '';
+    if (!taskKey || !['done', 'keep_error', 'clear'].includes(action)) {
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: 'Invalid taskKey or action' }));
+      return;
+    }
+    if (action === 'clear') {
+      clearTaskOverride(taskKey);
+    } else {
+      setTaskOverride({
+        taskKey,
+        action,
+        baseUpdatedMs: Number(body.baseUpdatedMs || 0),
+        baseStatus: String(body.baseStatus || ''),
+        title: String(body.title || '')
+      });
+    }
+    refreshSnapshot();
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ ok: true, snapshot: latestSnapshot, prefs, meta: appMeta }));
     return;
   }
 

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { collectOrcaContext } from './orca.mjs';
+import { loadOverrides, makeTaskKey } from './overrides.mjs';
 import { collectAntigravity } from './providers/antigravity.mjs';
 import { collectClaude } from './providers/claude.mjs';
 import { collectCodex } from './providers/codex.mjs';
@@ -418,12 +419,49 @@ export function collectAllStatus() {
     adapterErrors.push(`orca-enrich: ${err.message}`);
   }
 
-  // Add relative updated text, strip internal paths, and sort by urgency then recency
+  let overridesMap = {};
+  try {
+    overridesMap = loadOverrides(nowMs).overrides || {};
+  } catch (err) {
+    adapterErrors.push(`overrides: ${err.message}`);
+  }
+
+  // Add relative updated text, apply user overrides, strip internal paths, and sort by urgency then recency
   const normalizedTasks = tasks.map(t => {
     const clean = { ...t };
     delete clean.cwdPath;
     delete clean.nativeId;
     delete clean.parentNativeId;
+    clean.taskKey = makeTaskKey(clean.providerId, clean.id);
+    clean.detailText = clean.detailText || clean.summary || '';
+    clean.rawStatus = clean.status;
+    clean.rawStatusLabel = clean.statusLabel;
+    clean.rawStatusDetail = clean.statusDetail;
+    clean.userOverride = null;
+
+    const ov = overridesMap[clean.taskKey];
+    if (ov && Number(clean.updatedMs || 0) <= Number(ov.baseUpdatedMs || 0) + 3000) {
+      if (ov.action === 'done') {
+        clean.status = 'done';
+        clean.statusLabel = STATUS_LABEL.done;
+        clean.statusDetail = `사용자 완료 처리 (원래: ${clean.rawStatusLabel})`;
+        clean.userOverride = {
+          action: 'done',
+          handledAtMs: Number(ov.handledAtMs || 0),
+          baseStatus: ov.baseStatus || clean.rawStatus
+        };
+      } else if (ov.action === 'keep_error') {
+        clean.status = 'error';
+        clean.statusLabel = STATUS_LABEL.error;
+        clean.statusDetail = `오류 잔류 (확인됨 · ${clean.rawStatusDetail || clean.rawStatusLabel})`;
+        clean.userOverride = {
+          action: 'keep_error',
+          handledAtMs: Number(ov.handledAtMs || 0),
+          baseStatus: ov.baseStatus || clean.rawStatus
+        };
+      }
+    }
+
     clean.updatedAtKst = toKstString(clean.updatedMs);
     clean.updatedRel = clean.updatedMs ? formatRelSec(Math.max(0, Math.floor((nowMs - clean.updatedMs) / 1000))) : '-';
     return clean;
@@ -457,15 +495,20 @@ export function collectAllStatus() {
   else if (counts.running > 0) overallState = 'running';
   else if (counts.paused > 0) overallState = 'paused';
   else if (counts.done > 0) {
-    // Show happy 'done' expression if a task finished in the last 10 minutes, otherwise calm 'idle'
-    const recentDone = normalizedTasks.find(t => t.status === 'done' && (nowMs - (t.updatedMs || 0)) <= 10 * 60 * 1000);
+    // Show happy 'done' expression if a task naturally finished in the last 10 minutes, otherwise calm 'idle'
+    const recentDone = normalizedTasks.find(
+      t => t.status === 'done'
+        && !(t.userOverride && t.userOverride.action === 'done')
+        && (nowMs - (t.updatedMs || 0)) <= 10 * 60 * 1000
+    );
     overallState = recentDone ? 'done' : 'idle';
   }
 
-  // Emit alert entries for approval / error tasks updated within the last 60 minutes
+  // Emit alert entries for approval / error tasks updated within the last 60 minutes (skip user-acknowledged keep_error)
   const alertCutoff = nowMs - 60 * 60 * 1000;
   const alerts = [];
   for (const t of normalizedTasks) {
+    if (t.userOverride && t.userOverride.action === 'keep_error') continue;
     if ((t.status === 'approval' || t.status === 'error') && (t.updatedMs || 0) >= alertCutoff) {
       const projLabel = t.projectName ? `[${t.projectName}] ` : '';
       alerts.push({

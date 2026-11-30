@@ -539,12 +539,15 @@ export function collectOrcaContext(nowMs, proc) {
         const isTurnOpen = Boolean(lastTurn && lastTurn.state === 'open');
         if (isLive && isTurnOpen) openTurnCount++;
 
-        const lastActivityMs = Math.max(
-          Number(rec.updatedAt || 0),
+        const realActivityMs = Math.max(
           Number(lastTurn?.at || 0),
           chatState ? chatState.lastActivityAt : 0,
           provActBySession.get(orcaSessionId) || 0
         );
+        const nonLeaseRecUpdated = (rec.updatedAt && Number(rec.updatedAt) !== Number(lease.lastRenewedAt || 0))
+          ? Number(rec.updatedAt)
+          : 0;
+        const lastActivityMs = realActivityMs || nonLeaseRecUpdated || Number(rec.createdAt || 0);
 
         let hasRunningItem = false;
         let isAwaitingPrompt = false;

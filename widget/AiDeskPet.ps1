@@ -10,7 +10,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 $script:ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:ProjectRoot = Split-Path -Parent $script:ScriptRoot
 $script:VersionFile = Join-Path $script:ProjectRoot 'version.json'
-$script:AppVersion = '1.2.1'
+$script:AppVersion = '1.3.0-beta.1'
 $script:AppChannel = 'stable'
 try {
     if (Test-Path -LiteralPath $script:VersionFile) {
@@ -25,6 +25,7 @@ $script:DisplayTitle = if ($script:IsBeta) { "AI Desk Pet v$($script:AppVersion)
 $script:CollectorPath = Join-Path $script:ProjectRoot 'collector\collect-ai-status.mjs'
 $script:StateDir = Join-Path $env:USERPROFILE '.ai-desk-pet'
 $script:StateFile = Join-Path $script:StateDir $(if ($script:IsBeta) { 'widget-state-beta.json' } else { 'widget-state.json' })
+$script:OverridesFile = if ($env:AI_OVERRIDES_FILE) { $env:AI_OVERRIDES_FILE } else { Join-Path $script:StateDir 'task-overrides.json' }
 $script:ExternalDir = Join-Path $script:StateDir 'external'
 
 # Single-instance guard (bypassed during SmokeTest)
@@ -273,6 +274,31 @@ function Test-IsButtonDescendant($source, $stopAt) {
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="Bd" Property="Background" Value="#334155"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="ActionPillBtn" TargetType="Button">
+            <Setter Property="Background" Value="#1E293B"/>
+            <Setter Property="Foreground" Value="#CBD5E1"/>
+            <Setter Property="BorderBrush" Value="#334155"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="7,3"/>
+            <Setter Property="FontSize" Value="9.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Opacity" Value="0.88"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -557,7 +583,7 @@ function Test-IsButtonDescendant($source, $stopAt) {
                 </Grid>
 
                 <!-- Task List -->
-                <ScrollViewer MaxHeight="265" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer MaxHeight="290" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <StackPanel x:Name="TasksPanel"/>
                 </ScrollViewer>
 
@@ -681,6 +707,8 @@ $script:Window.Topmost = $script:IsTopmost
 $script:IsExpanded = $false
 $script:CurrentState = 'idle'
 $script:ActiveFilter = 'all'
+$script:ExpandedTaskKey = ''
+$script:PendingRefresh = $false
 $script:LatestSnapshot = $null
 $script:SeenAlerts = New-Object 'System.Collections.Generic.HashSet[string]'
 $script:IsFirstSnapshot = $true
@@ -893,6 +921,156 @@ function Update-FilterButtons {
     }
 }
 
+function Get-StatusRank([string]$status) {
+    switch ($status) {
+        'approval' { return 5 }
+        'error'    { return 4 }
+        'running'  { return 3 }
+        'paused'   { return 2 }
+        'done'     { return 1 }
+        default    { return 0 }
+    }
+}
+
+function Set-TaskOverride([string]$taskKey, [string]$action, [double]$baseUpdatedMs, [string]$baseStatus, [string]$title) {
+    if (-not $taskKey) { return }
+    $nowMs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    $cutoffMs = $nowMs - (7L * 86400L * 1000L)
+    $ovMap = @{}
+    try {
+        if (Test-Path -LiteralPath $script:OverridesFile) {
+            $raw = Get-Content -LiteralPath $script:OverridesFile -Raw -Encoding UTF8
+            if ($raw) {
+                $obj = $raw | ConvertFrom-Json
+                if ($null -ne $obj -and $null -ne $obj.overrides) {
+                    foreach ($prop in $obj.overrides.PSObject.Properties) {
+                        $e = $prop.Value
+                        if ($null -eq $e) { continue }
+                        $act = [string]$e.action
+                        if ($act -ne 'done' -and $act -ne 'keep_error') { continue }
+                        $hm = [double]$e.handledAtMs
+                        if ($hm -gt 0 -and $hm -lt $cutoffMs) { continue }
+                        $ovMap[$prop.Name] = @{
+                            taskKey       = [string]$(if ($e.taskKey) { $e.taskKey } else { $prop.Name })
+                            action        = $act
+                            baseUpdatedMs = [double]$e.baseUpdatedMs
+                            baseStatus    = [string]$e.baseStatus
+                            handledAtMs   = $(if ($hm -gt 0) { $hm } else { $nowMs })
+                            title         = [string]$e.title
+                        }
+                    }
+                }
+            }
+        }
+    } catch {}
+
+    if ($action -eq 'clear') {
+        if ($ovMap.ContainsKey($taskKey)) { $ovMap.Remove($taskKey) }
+    } elseif ($action -eq 'done' -or $action -eq 'keep_error') {
+        $shortTitle = if ($title.Length -gt 120) { $title.Substring(0, 120) } else { $title }
+        $ovMap[$taskKey] = @{
+            taskKey       = $taskKey
+            action        = $action
+            baseUpdatedMs = [Math]::Round($baseUpdatedMs)
+            baseStatus    = $baseStatus
+            handledAtMs   = $nowMs
+            title         = $shortTitle
+        }
+    } else {
+        return
+    }
+
+    try {
+        $dir = Split-Path -Parent $script:OverridesFile
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        }
+        $json = @{ version = 1; overrides = $ovMap } | ConvertTo-Json -Depth 4
+        $utf8 = [System.Text.UTF8Encoding]::new($false)
+        [System.IO.File]::WriteAllText($script:OverridesFile, $json + "`n", $utf8)
+    } catch {}
+
+    # Optimistic immediate UI update before async collector completes
+    if ($null -ne $script:LatestSnapshot -and $null -ne $script:LatestSnapshot.tasks) {
+        foreach ($item in $script:LatestSnapshot.tasks) {
+            $iKey = if ($item.taskKey) { [string]$item.taskKey } else { "$($item.providerId):$($item.id)" }
+            if ($iKey -ne $taskKey) { continue }
+            $rawSt = if ($item.rawStatus) { [string]$item.rawStatus } else { [string]$item.status }
+            $rawLbl = if ($item.rawStatusLabel) { [string]$item.rawStatusLabel } else { [string]$item.statusLabel }
+            $rawDet = if ($item.rawStatusDetail) { [string]$item.rawStatusDetail } else { [string]$item.statusDetail }
+            if ($action -eq 'done') {
+                $item.status = 'done'
+                $item.statusLabel = '완료'
+                $item.statusDetail = "사용자 완료 처리 (원래: $rawLbl)"
+                $item | Add-Member -NotePropertyName userOverride -NotePropertyValue ([pscustomobject]@{
+                    action = 'done'; handledAtMs = $nowMs; baseStatus = $rawSt
+                }) -Force
+            } elseif ($action -eq 'keep_error') {
+                $item.status = 'error'
+                $item.statusLabel = '오류'
+                $item.statusDetail = "오류 잔류 (확인됨 · $rawDet)"
+                $item | Add-Member -NotePropertyName userOverride -NotePropertyValue ([pscustomobject]@{
+                    action = 'keep_error'; handledAtMs = $nowMs; baseStatus = $rawSt
+                }) -Force
+            } elseif ($action -eq 'clear') {
+                $item.status = $rawSt
+                $item.statusLabel = $rawLbl
+                $item.statusDetail = $rawDet
+                $item | Add-Member -NotePropertyName userOverride -NotePropertyValue $null -Force
+            }
+            break
+        }
+
+        [array]$sorted = @($script:LatestSnapshot.tasks | Sort-Object @{ Expression = { Get-StatusRank ([string]$_.status) }; Descending = $true }, @{ Expression = { [double]$_.updatedMs }; Descending = $true })
+        $script:LatestSnapshot.tasks = $sorted
+
+        $c = [pscustomobject]@{ approval = 0; error = 0; running = 0; paused = 0; done = 0; total = $sorted.Count }
+        foreach ($item in $sorted) {
+            switch ([string]$item.status) {
+                'approval' { $c.approval++ }
+                'error'    { $c.error++ }
+                'running'  { $c.running++ }
+                'paused'   { $c.paused++ }
+                'done'     { $c.done++ }
+            }
+        }
+        $script:LatestSnapshot.counts = $c
+
+        $newOverall = 'idle'
+        if ($c.approval -gt 0) { $newOverall = 'approval' }
+        elseif ($c.error -gt 0) { $newOverall = 'error' }
+        elseif ($c.running -gt 0) { $newOverall = 'running' }
+        elseif ($c.paused -gt 0) { $newOverall = 'paused' }
+        elseif ($c.done -gt 0) {
+            $naturalRecent = $sorted | Where-Object {
+                $_.status -eq 'done' -and -not ($_.userOverride -and $_.userOverride.action -eq 'done') -and (($nowMs - [double]$_.updatedMs) -le 600000)
+            } | Select-Object -First 1
+            $newOverall = if ($naturalRecent) { 'done' } else { 'idle' }
+        }
+        $script:LatestSnapshot.overallState = $newOverall
+
+        $stTxt = switch ($newOverall) {
+            'approval' { "승인 $($c.approval)" }
+            'error'    { "오류 $($c.error)" }
+            'running'  { "현재 작업 중 $($c.running)개" }
+            'paused'   { "보류 $($c.paused)" }
+            'done'     { "완료 $($c.done)" }
+            default    { '휴식 중' }
+        }
+        $script:LatestSnapshot.compactStateText = $stTxt
+        $elCompactStateText.Text = $stTxt
+        Apply-PetVisualState $newOverall
+        Update-TrayState $newOverall ([string]$script:LatestSnapshot.petSpeech)
+        if ($script:IsExpanded) { Render-Dashboard }
+    }
+
+    if ($null -eq $script:ActiveJob) {
+        Start-BackgroundPoll
+    } else {
+        $script:PendingRefresh = $true
+    }
+}
+
 function Render-Dashboard {
     $snap = $script:LatestSnapshot
     Update-FilterButtons
@@ -1067,7 +1245,16 @@ function Render-Dashboard {
         return
     }
 
+    $actionBtnStyle = $script:Window.FindResource('ActionPillBtn')
     foreach ($t in ($filtered | Select-Object -First 40)) {
+        $tKey = if ($t.taskKey) { [string]$t.taskKey } else { "$($t.providerId):$($t.id)" }
+        $ovAction = if ($null -ne $t.userOverride -and $t.userOverride.action) { [string]$t.userOverride.action } else { '' }
+        $rawSt = if ($t.rawStatus) { [string]$t.rawStatus } else { [string]$t.status }
+        $rawStLbl = if ($t.rawStatusLabel) { [string]$t.rawStatusLabel } else { [string]$t.statusLabel }
+        $rawStDet = if ($t.rawStatusDetail) { [string]$t.rawStatusDetail } else { [string]$t.statusDetail }
+        $isCardExpanded = ($script:ExpandedTaskKey -eq $tKey)
+        $showActions = ($t.status -eq 'approval') -or ($t.status -eq 'error') -or ($ovAction -ne '') -or $isCardExpanded
+
         $stTheme = Get-StateTheme $t.status
         $tCard = New-Object System.Windows.Controls.Border
         $tCard.Background = New-Brush '#111C2E'
@@ -1076,6 +1263,7 @@ function Render-Dashboard {
         $tCard.CornerRadius = New-Object System.Windows.CornerRadius(10)
         $tCard.Padding = New-Object System.Windows.Thickness(10, 8, 10, 8)
         $tCard.Margin = New-Object System.Windows.Thickness(0, 0, 4, 6)
+        if ($showActions) { $tCard.Cursor = [System.Windows.Input.Cursors]::Hand }
 
         $tsp = New-Object System.Windows.Controls.StackPanel
 
@@ -1117,12 +1305,41 @@ function Render-Dashboard {
             $orcaPill.BorderThickness = New-Object System.Windows.Thickness(1)
             $orcaPill.CornerRadius = New-Object System.Windows.CornerRadius(6)
             $orcaPill.Padding = New-Object System.Windows.Thickness(5, 1, 5, 1)
+            $orcaPill.Margin = New-Object System.Windows.Thickness(0, 0, 5, 0)
             $orcaTxt = New-Object System.Windows.Controls.TextBlock
             $orcaTxt.Text = if ($t.orcaLive) { 'ORCA LIVE' } else { 'ORCA' }
             $orcaTxt.Foreground = New-Brush '#7DD3FC'
             $orcaTxt.FontSize = 9; $orcaTxt.FontWeight = 'Bold'
             $orcaPill.Child = $orcaTxt
             $leftTags.Children.Add($orcaPill) | Out-Null
+        }
+
+        if ($ovAction -eq 'keep_error') {
+            $ovPill = New-Object System.Windows.Controls.Border
+            $ovPill.Background = New-Brush '#450A0A'
+            $ovPill.BorderBrush = New-Brush '#EF4444'
+            $ovPill.BorderThickness = New-Object System.Windows.Thickness(1)
+            $ovPill.CornerRadius = New-Object System.Windows.CornerRadius(6)
+            $ovPill.Padding = New-Object System.Windows.Thickness(5, 1, 5, 1)
+            $ovTxt = New-Object System.Windows.Controls.TextBlock
+            $ovTxt.Text = '오류 잔류'
+            $ovTxt.Foreground = New-Brush '#FCA5A5'
+            $ovTxt.FontSize = 9; $ovTxt.FontWeight = 'Bold'
+            $ovPill.Child = $ovTxt
+            $leftTags.Children.Add($ovPill) | Out-Null
+        } elseif ($ovAction -eq 'done') {
+            $ovPill = New-Object System.Windows.Controls.Border
+            $ovPill.Background = New-Brush '#064E3B'
+            $ovPill.BorderBrush = New-Brush '#10B981'
+            $ovPill.BorderThickness = New-Object System.Windows.Thickness(1)
+            $ovPill.CornerRadius = New-Object System.Windows.CornerRadius(6)
+            $ovPill.Padding = New-Object System.Windows.Thickness(5, 1, 5, 1)
+            $ovTxt = New-Object System.Windows.Controls.TextBlock
+            $ovTxt.Text = '수동 완료'
+            $ovTxt.Foreground = New-Brush '#A7F3D0'
+            $ovTxt.FontSize = 9; $ovTxt.FontWeight = 'Bold'
+            $ovPill.Child = $ovTxt
+            $leftTags.Children.Add($ovPill) | Out-Null
         }
 
         $topRow.Children.Add($leftTags) | Out-Null
@@ -1157,7 +1374,11 @@ function Render-Dashboard {
         $titleTxt.Foreground = New-Brush '#F8FAFC'
         $titleTxt.FontSize = 12; $titleTxt.FontWeight = 'SemiBold'
         $titleTxt.Margin = New-Object System.Windows.Thickness(0, $(if ($t.projectLabel) { 2 } else { 4 }), 0, 2)
-        $titleTxt.TextTrimming = 'CharacterEllipsis'
+        if ($isCardExpanded) {
+            $titleTxt.TextWrapping = 'Wrap'
+        } else {
+            $titleTxt.TextTrimming = 'CharacterEllipsis'
+        }
         $tsp.Children.Add($titleTxt) | Out-Null
 
         # Status detail + model
@@ -1169,21 +1390,133 @@ function Render-Dashboard {
         $metaTxt.TextTrimming = 'CharacterEllipsis'
         $tsp.Children.Add($metaTxt) | Out-Null
 
-        # Current work summary
-        $sumTxt = New-Object System.Windows.Controls.TextBlock
-        $sumTxt.Text = $t.summary
-        $sumTxt.Foreground = New-Brush '#CBD5E1'
-        $sumTxt.FontSize = 10.5
-        $sumTxt.Margin = New-Object System.Windows.Thickness(0, 3, 0, 0)
-        $sumTxt.TextWrapping = 'Wrap'
-        $sumTxt.MaxHeight = 32
-        $sumTxt.TextTrimming = 'CharacterEllipsis'
-        $tsp.Children.Add($sumTxt) | Out-Null
+        # Current work summary (only when collapsed; expanded shows full detail box below)
+        if (-not $isCardExpanded) {
+            $sumTxt = New-Object System.Windows.Controls.TextBlock
+            $sumTxt.Text = $t.summary
+            $sumTxt.Foreground = New-Brush '#CBD5E1'
+            $sumTxt.FontSize = 10.5
+            $sumTxt.Margin = New-Object System.Windows.Thickness(0, 3, 0, 0)
+            $sumTxt.TextWrapping = 'Wrap'
+            $sumTxt.MaxHeight = 32
+            $sumTxt.TextTrimming = 'CharacterEllipsis'
+            $tsp.Children.Add($sumTxt) | Out-Null
+        } else {
+            $detailBox = New-Object System.Windows.Controls.Border
+            $detailBox.Background = New-Brush '#0B1220'
+            $detailBox.BorderBrush = New-Brush '#334155'
+            $detailBox.BorderThickness = New-Object System.Windows.Thickness(1)
+            $detailBox.CornerRadius = New-Object System.Windows.CornerRadius(8)
+            $detailBox.Padding = New-Object System.Windows.Thickness(8, 6, 8, 6)
+            $detailBox.Margin = New-Object System.Windows.Thickness(0, 5, 0, 0)
+
+            $dsp = New-Object System.Windows.Controls.StackPanel
+            $fullDet = if ($t.detailText) { [string]$t.detailText } else { [string]$t.summary }
+            $detTxt = New-Object System.Windows.Controls.TextBlock
+            $detTxt.Text = $fullDet
+            $detTxt.Foreground = New-Brush '#E2E8F0'
+            $detTxt.FontSize = 10.5
+            $detTxt.TextWrapping = 'Wrap'
+            $dsp.Children.Add($detTxt) | Out-Null
+
+            $detMetaLines = @("원본 상태: $rawStLbl — $rawStDet")
+            if ($t.projectLabel) { $detMetaLines += "소속: $($t.projectLabel)" }
+            if ($t.parentTitle) { $detMetaLines += "상위 작업: $($t.parentTitle)" }
+            $detMetaLines += "모델: $($t.model)$(if ($t.cwd) { " · 폴더: $($t.cwd)" } else { '' })"
+            $detMetaLines += "발생/갱신: $($t.updatedAtKst) KST"
+
+            $detMeta = New-Object System.Windows.Controls.TextBlock
+            $detMeta.Text = ($detMetaLines -join "`n")
+            $detMeta.Foreground = New-Brush '#94A3B8'
+            $detMeta.FontSize = 9.5
+            $detMeta.Margin = New-Object System.Windows.Thickness(0, 5, 0, 0)
+            $detMeta.TextWrapping = 'Wrap'
+            $dsp.Children.Add($detMeta) | Out-Null
+
+            $detailBox.Child = $dsp
+            $tsp.Children.Add($detailBox) | Out-Null
+        }
+
+        if ($showActions) {
+            $actRow = New-Object System.Windows.Controls.WrapPanel
+            $actRow.Margin = New-Object System.Windows.Thickness(0, 6, 0, 0)
+
+            $btnInspect = New-Object System.Windows.Controls.Button
+            $btnInspect.Style = $actionBtnStyle
+            $btnInspect.Content = if ($isCardExpanded) { '접기 ▴' } else { '내역 확인 ▾' }
+            $btnInspect.Background = New-Brush '#1E293B'
+            $btnInspect.BorderBrush = New-Brush '#475569'
+            $btnInspect.Foreground = New-Brush '#E2E8F0'
+            $btnInspect.Margin = New-Object System.Windows.Thickness(0, 0, 5, 2)
+            $btnInspect.Tag = $tKey
+            $btnInspect.Add_Click({
+                param($sender, $e)
+                $k = [string]$sender.Tag
+                $script:ExpandedTaskKey = if ($script:ExpandedTaskKey -eq $k) { '' } else { $k }
+                Render-Dashboard
+                $e.Handled = $true
+            })
+            $actRow.Children.Add($btnInspect) | Out-Null
+
+            $makeActionBtn = {
+                param([string]$label, [string]$actionName, [string]$bg, [string]$border, [string]$fg, [string]$tip)
+                $b = New-Object System.Windows.Controls.Button
+                $b.Style = $actionBtnStyle
+                $b.Content = $label
+                $b.Background = New-Brush $bg
+                $b.BorderBrush = New-Brush $border
+                $b.Foreground = New-Brush $fg
+                $b.ToolTip = $tip
+                $b.Margin = New-Object System.Windows.Thickness(0, 0, 5, 2)
+                $b.Tag = [pscustomobject]@{
+                    taskKey       = $tKey
+                    action        = $actionName
+                    baseUpdatedMs = [double]$t.updatedMs
+                    baseStatus    = $rawSt
+                    title         = [string]$t.title
+                }
+                $b.Add_Click({
+                    param($sender, $e)
+                    $d = $sender.Tag
+                    $script:ExpandedTaskKey = ''
+                    Set-TaskOverride ([string]$d.taskKey) ([string]$d.action) ([double]$d.baseUpdatedMs) ([string]$d.baseStatus) ([string]$d.title)
+                    $e.Handled = $true
+                })
+                return $b
+            }
+
+            if ($t.status -eq 'approval') {
+                $actRow.Children.Add((& $makeActionBtn '오류로 잔류' 'keep_error' '#451A03' '#F59E0B' '#FDE68A' '이 승인 대기를 오류 목록에 잔류시키고 반복 알림을 끕니다')) | Out-Null
+                $actRow.Children.Add((& $makeActionBtn '완료로 보내기' 'done' '#064E3B' '#10B981' '#A7F3D0' '확인 후 완료 상태로 넘깁니다 (새 활동 발생 시 자동 해제)')) | Out-Null
+            } elseif ($t.status -eq 'error') {
+                if ($ovAction -ne 'keep_error') {
+                    $actRow.Children.Add((& $makeActionBtn '오류 잔류' 'keep_error' '#450A0A' '#EF4444' '#FCA5A5' '오류 상태를 확인 완료 처리해 잔류시키고 새 토스트 알림을 끕니다')) | Out-Null
+                } else {
+                    $actRow.Children.Add((& $makeActionBtn '자동 복원' 'clear' '#1E293B' '#475569' '#CBD5E1' '수동 처리를 해제하고 자동 상태 감지로 되돌립니다')) | Out-Null
+                }
+                $actRow.Children.Add((& $makeActionBtn '완료로 보내기' 'done' '#064E3B' '#10B981' '#A7F3D0' '확인 후 완료 상태로 넘깁니다 (새 활동 발생 시 자동 해제)')) | Out-Null
+            } elseif ($t.status -eq 'done' -and $ovAction -eq 'done') {
+                $actRow.Children.Add((& $makeActionBtn '오류로 되돌리기' 'keep_error' '#450A0A' '#EF4444' '#FCA5A5' '완료에서 다시 오류 잔류 상태로 돌립니다')) | Out-Null
+                $actRow.Children.Add((& $makeActionBtn '자동 복원' 'clear' '#1E293B' '#475569' '#CBD5E1' '수동 완료 처리를 해제하고 원래 상태로 복원합니다')) | Out-Null
+            }
+
+            $tsp.Children.Add($actRow) | Out-Null
+
+            $tCard.Tag = $tKey
+            $tCard.Add_MouseLeftButtonUp({
+                param($sender, $e)
+                if (Test-IsButtonDescendant $e.OriginalSource $sender) { return }
+                $k = [string]$sender.Tag
+                $script:ExpandedTaskKey = if ($script:ExpandedTaskKey -eq $k) { '' } else { $k }
+                Render-Dashboard
+                $e.Handled = $true
+            })
+        }
 
         $tipLines = @($t.title)
         if ($t.projectLabel) { $tipLines += "프로젝트: $($t.projectLabel)" }
         if ($t.parentTitle) { $tipLines += "상위 작업: $($t.parentTitle)" }
-        if ($t.summary) { $tipLines += $t.summary }
+        if ($t.detailText) { $tipLines += $t.detailText } elseif ($t.summary) { $tipLines += $t.summary }
         $tCard.ToolTip = ($tipLines -join "`n")
 
         $tCard.Child = $tsp
@@ -1311,6 +1644,10 @@ function Try-FinishBackgroundPoll {
         # Keep previous snapshot if transient read error occurred
     } finally {
         $ps.Dispose()
+        if ($script:PendingRefresh) {
+            $script:PendingRefresh = $false
+            Start-BackgroundPoll
+        }
     }
 }
 

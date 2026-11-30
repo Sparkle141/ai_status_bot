@@ -208,6 +208,37 @@ function readClaudeJsonlHead(filePath) {
   return { sessionId, cwd, isSidechain, agentId, firstUserText };
 }
 
+function extractClaudeErrorText(o) {
+  if (!o || typeof o !== 'object') return 'API/실행 오류';
+  const errCode = typeof o.error === 'string' && o.error.trim() ? o.error.trim() : '';
+  let detail = '';
+
+  if (o.message && typeof o.message === 'object') {
+    if (o.message.stop_details && typeof o.message.stop_details.explanation === 'string' && o.message.stop_details.explanation.trim()) {
+      detail = o.message.stop_details.explanation.trim();
+    } else if (Array.isArray(o.message.content)) {
+      const texts = o.message.content
+        .filter(c => c && c.type === 'text' && typeof c.text === 'string' && c.text.trim())
+        .map(c => c.text.trim());
+      if (texts.length > 0) detail = texts.join(' ');
+    } else if (typeof o.message.content === 'string' && o.message.content.trim()) {
+      detail = o.message.content.trim();
+    }
+  }
+
+  if (!detail && o.error && typeof o.error === 'object') {
+    detail = String(o.error.message || o.error.error?.message || '').trim();
+  }
+  if (!detail && typeof o.message === 'string' && o.message.trim()) {
+    detail = o.message.trim();
+  }
+
+  if (errCode && detail) {
+    return detail.toLowerCase().startsWith(errCode.toLowerCase()) ? detail : `${errCode}: ${detail}`;
+  }
+  return detail || errCode || 'API/실행 오류';
+}
+
 function readClaudeJsonlTail(filePath) {
   const tail = readTailUtf8(filePath, 65536);
   if (!tail.exists) {
@@ -220,6 +251,7 @@ function readClaudeJsonlTail(filePath) {
       pendingToolName: '',
       hasError: false,
       summary: '',
+      detailText: '',
       lastModel: ''
     };
   }
@@ -232,6 +264,7 @@ function readClaudeJsonlTail(filePath) {
   let pendingToolName = '';
   let hasError = false;
   let summary = '';
+  let detailText = '';
   let lastModel = '';
 
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -244,7 +277,7 @@ function readClaudeJsonlTail(filePath) {
     const ts = parseIsoMs(o.timestamp);
     if (ts && ts > lastTsMs) lastTsMs = ts;
 
-    if (!lastModel && o.type === 'assistant' && o.message && o.message.model) {
+    if (!lastModel && o.type === 'assistant' && o.message && o.message.model && o.message.model !== '<synthetic>') {
       lastModel = String(o.message.model);
     }
 
@@ -258,7 +291,9 @@ function readClaudeJsonlTail(filePath) {
         hasError = true;
         endedDecided = true;
       }
-      if (!summary) summary = `오류: ${oneLine(o.error?.message || o.message || 'API/실행 오류', 80)}`;
+      const errTxt = extractClaudeErrorText(o);
+      if (!summary) summary = `오류: ${oneLine(errTxt, 90)}`;
+      if (!detailText) detailText = oneLine(errTxt, 360);
     } else if (o.type === 'assistant' && o.message) {
       if (!endedDecided) {
         isTurnEnded = o.message.stop_reason === 'end_turn';
@@ -273,10 +308,15 @@ function readClaudeJsonlTail(filePath) {
             if (c.type === 'tool_use') {
               pendingToolName = c.name || 'tool';
               summary = `도구 호출(${pendingToolName})`;
+              if (!detailText) {
+                const argPreview = c.input ? JSON.stringify(c.input) : '';
+                detailText = argPreview ? `도구 호출(${pendingToolName}): ${oneLine(argPreview, 320)}` : summary;
+              }
               break;
             }
             if (c.type === 'text' && c.text) {
               summary = `${isTurnEnded ? '완료 응답' : '응답 작성'}: ${oneLine(c.text, 82)}`;
+              if (!detailText) detailText = oneLine(c.text, 360);
               break;
             }
             if (c.type === 'thinking') {
@@ -286,6 +326,7 @@ function readClaudeJsonlTail(filePath) {
           }
         } else if (typeof content === 'string' && content.trim()) {
           summary = `${isTurnEnded ? '완료 응답' : '응답 작성'}: ${oneLine(content, 82)}`;
+          if (!detailText) detailText = oneLine(content, 360);
         }
       }
     } else if (o.type === 'user' && o.message) {
@@ -312,6 +353,7 @@ function readClaudeJsonlTail(filePath) {
     pendingToolName,
     hasError,
     summary,
+    detailText,
     lastModel
   };
 }
@@ -840,6 +882,7 @@ export function collectClaude(nowMs, proc, orcaCtx = null) {
       statusLabel: STATUS_LABEL[status],
       statusDetail,
       summary: lastSummary,
+      detailText: (jsonlTail && jsonlTail.detailText) || lastSummary,
       model: modelStr,
       cwdPath,
       cwd: cwdBase,
@@ -915,6 +958,7 @@ export function collectClaude(nowMs, proc, orcaCtx = null) {
         statusLabel: STATUS_LABEL[status],
         statusDetail,
         summary: tail.summary || `${formatBytes(cf.size)}`,
+        detailText: tail.detailText || tail.summary || `${formatBytes(cf.size)}`,
         model,
         cwdPath,
         cwd,
