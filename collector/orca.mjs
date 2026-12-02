@@ -2,12 +2,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  isPidAlive,
   normalizeFsPath,
   oneLine,
   openReadOnlyDb,
   readJsonSafe,
   stripLongPrefix
 } from './utils.mjs';
+
+export { isPidAlive };
 
 const HOME_DIR = os.homedir();
 const HOME_NORM = normalizeFsPath(HOME_DIR);
@@ -36,17 +39,6 @@ export function findOrcaDataDir() {
     }
   }
   return null;
-}
-
-export function isPidAlive(pid) {
-  const n = Number(pid);
-  if (!Number.isFinite(n) || n <= 0) return false;
-  try {
-    process.kill(n, 0);
-    return true;
-  } catch (err) {
-    return err && err.code === 'EPERM';
-  }
 }
 
 function safeJsonParse(str, fallback = null) {
@@ -127,6 +119,8 @@ function emptyOrcaContext() {
     sessions: [],
     sessionByOrcaId: new Map(),
     sessionByNativeId: new Map(),
+    hooks: [],
+    hookByNativeId: new Map(),
     workspaceById: new Map(),
     matchByPath: () => null,
     resolveWorkspaceById: () => null,
@@ -536,7 +530,16 @@ export function collectOrcaContext(nowMs, proc) {
         if (isLive) liveSessionCount++;
 
         const lastTurn = rec.lastTurn || null;
-        const isTurnOpen = Boolean(lastTurn && lastTurn.state === 'open');
+        let isTurnOpen = Boolean(lastTurn && lastTurn.state === 'open');
+        if (
+          isLive
+          && orch
+          && orch.dispatchStatus === 'dispatched'
+          && orch.workerState
+          && !/^(succeeded|failed|cancelled|settled|done|gone)$/i.test(orch.workerState)
+        ) {
+          isTurnOpen = true;
+        }
         if (isLive && isTurnOpen) openTurnCount++;
 
         const realActivityMs = Math.max(
@@ -645,6 +648,63 @@ export function collectOrcaContext(nowMs, proc) {
     // Ignore
   }
 
+  const codexAccountsDir = path.join(orcaDir, 'codex-accounts');
+  try {
+    if (fs.existsSync(codexAccountsDir)) {
+      for (const ent of fs.readdirSync(codexAccountsDir, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const homeDir = path.join(codexAccountsDir, ent.name, 'home');
+        if (fs.existsSync(path.join(homeDir, 'state_5.sqlite')) || fs.existsSync(path.join(homeDir, 'sessions'))) {
+          extraCodexHomes.add(homeDir);
+        }
+      }
+    }
+  } catch {
+    // Ignore
+  }
+
+  // 6. Read agent-hooks/last-status.db for live Orca terminal-pane agents
+  const hookByNativeId = new Map();
+  const dbHooks = openReadOnlyDb(path.join(orcaDir, 'agent-hooks', 'last-status.db'));
+  if (dbHooks) {
+    try {
+      const hookRows = dbHooks.prepare(`SELECT key, value FROM rows WHERE key LIKE 'entry%'`).all();
+      for (const row of hookRows) {
+        const v = safeJsonParse(row.value);
+        if (!v || typeof v !== 'object') continue;
+        const ps = v.providerSession || {};
+        const ap = v.agentPresence || {};
+        const payload = v.payload || {};
+        const nativeId = String(ps.id || ap.session || '');
+        if (!nativeId) continue;
+        const receivedAt = Number(v.receivedAt || v.stateStartedAt || v.turnStartedAt || 0);
+        const prev = hookByNativeId.get(nativeId);
+        if (prev && prev.receivedAt >= receivedAt) continue;
+
+        const cwdPath = ps.cwd ? stripLongPrefix(ps.cwd) : '';
+        const workspace = resolveWorkspaceById(v.worktreeId || '') || (cwdPath ? matchByPath(cwdPath) : null);
+        hookByNativeId.set(nativeId, {
+          nativeId,
+          provider: String(v.source || ap.agent || '').toLowerCase(),
+          state: String(payload.state || payload.mainAgent?.state || '').toLowerCase(),
+          model: String(payload.model || ''),
+          toolName: String(payload.toolName || ''),
+          prompt: oneLine(payload.prompt || '', 80),
+          lastMessage: oneLine(payload.lastAssistantMessage || '', 90),
+          worktreeId: String(v.worktreeId || ''),
+          cwd: cwdPath,
+          receivedAt,
+          workspace
+        });
+      }
+    } catch {
+      // Ignore transient hook DB read error
+    } finally {
+      dbHooks.close();
+    }
+  }
+  const hooks = [...hookByNativeId.values()];
+
   return {
     available: true,
     running: orcaProcCount > 0 || lockAlive || liveSessionCount > 0,
@@ -656,6 +716,8 @@ export function collectOrcaContext(nowMs, proc) {
     sessions,
     sessionByOrcaId,
     sessionByNativeId,
+    hooks,
+    hookByNativeId,
     workspaceById,
     matchByPath,
     resolveWorkspaceById,

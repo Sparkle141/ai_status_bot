@@ -1,6 +1,7 @@
 ObjC.import('Cocoa');
 ObjC.import('WebKit');
 ObjC.import('Foundation');
+ObjC.bindFunction('kill', ['int', ['int', 'int']]);
 
 function numConst(name, fallback) {
   var raw = $[name];
@@ -44,6 +45,13 @@ function getVisibleFrame(winRef) {
 function run(argv) {
   var urlStr = argv.length > 0 ? String(argv[0]) : 'http://127.0.0.1:47821';
   var serverPid = argv.length > 1 ? String(argv[1]) : '';
+  var nodeBin = argv.length > 2 ? String(argv[2]) : '';
+  var serverScript = argv.length > 3 ? String(argv[3]) : '';
+  var homeDir = ObjC.unwrap($.NSHomeDirectory());
+  var stateDir = homeDir + '/.ai-desk-pet';
+  var serverLogPath = stateDir + '/mac-server.log';
+  var serverInfoPath = stateDir + '/mac-server.json';
+  var pidFilePath = stateDir + '/mac-pet.pid';
 
   var POLICY_ACCESSORY = numConst('NSApplicationActivationPolicyAccessory', 1);
   var MASK_BORDERLESS = numConst('NSWindowStyleMaskBorderless', 0);
@@ -121,15 +129,21 @@ function run(argv) {
   win.setLevel(LEVEL_FLOATING);
   win.setCollectionBehavior(BEHAVIOR_ALL_SPACES | BEHAVIOR_FULLSCREEN_AUX);
 
+  function isPidAliveNative(pidStr) {
+    if (!pidStr || !/^\d+$/.test(String(pidStr))) return false;
+    var n = Number(pidStr);
+    if (!isFinite(n) || n <= 0) return false;
+    return $.kill(n, 0) === 0;
+  }
+
   function terminateAll() {
-    if (serverPid && /^\d+$/.test(serverPid)) {
+    if (isPidAliveNative(serverPid)) {
       try {
-        $.NSTask.launchedTaskWithLaunchPathArguments($('/bin/kill'), $(['-TERM', serverPid]));
+        $.kill(Number(serverPid), 15);
       } catch (e) {}
     }
     try {
-      var pidPath = $(ObjC.unwrap($.NSHomeDirectory()) + '/.ai-desk-pet/mac-pet.pid');
-      $.NSFileManager.defaultManager.removeItemAtPathError(pidPath, null);
+      $.NSFileManager.defaultManager.removeItemAtPathError($(pidFilePath), null);
     } catch (e) {}
     app.terminate(null);
   }
@@ -359,6 +373,69 @@ function run(argv) {
     };
   }
 
+  var lastRespawnMs = 0;
+  var watchdogChecking = false;
+
+  ObjC.registerSubclass({
+    name: 'PetWatchdog',
+    superclass: 'NSObject',
+    methods: {
+      'onTick:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          if (watchdogChecking) return;
+          if (!serverPid || !nodeBin || !serverScript) return;
+          if (isPidAliveNative(serverPid)) return;
+          var nowMs = Date.now();
+          if (nowMs - lastRespawnMs < 8000) return;
+
+          watchdogChecking = true;
+          lastRespawnMs = nowMs;
+          console.log('UI_WATCHDOG_DEAD pid=' + serverPid);
+          try {
+            var spawnerCode = [
+              'const fs = require("node:fs");',
+              'const { spawn } = require("node:child_process");',
+              'const [logPath, infoPath, nodePath, srvPath] = process.argv.slice(1);',
+              'try { fs.unlinkSync(infoPath); } catch {}',
+              'const fd = fs.openSync(logPath, "w");',
+              'const child = spawn(nodePath, [srvPath], { detached: true, stdio: ["ignore", fd, fd] });',
+              'fs.closeSync(fd);',
+              'child.unref();',
+              'const sab = new Int32Array(new SharedArrayBuffer(4));',
+              'for (let i = 0; i < 60; i++) {',
+              '  try { if (/^READY /m.test(fs.readFileSync(logPath, "utf8"))) break; } catch {}',
+              '  Atomics.wait(sab, 0, 0, 50);',
+              '}'
+            ].join(' ');
+            var task = $.NSTask.launchedTaskWithLaunchPathArguments(
+              $(nodeBin),
+              $(['-e', spawnerCode, serverLogPath, serverInfoPath, nodeBin, serverScript])
+            );
+            task.waitUntilExit;
+
+            var rawInfo = $.NSString.stringWithContentsOfFileEncodingError($(serverInfoPath), 4, null);
+            if (rawInfo && !rawInfo.isNil()) {
+              var parsed = JSON.parse(ObjC.unwrap(rawInfo));
+              if (parsed && parsed.pid && parsed.url && isPidAliveNative(String(parsed.pid))) {
+                serverPid = String(parsed.pid);
+                urlStr = String(parsed.url);
+                if (webViewRef) {
+                  webViewRef.loadRequest($.NSURLRequest.requestWithURL($.NSURL.URLWithString($(urlStr))));
+                }
+                console.log('UI_WATCHDOG_RESPAWN_OK pid=' + serverPid + ' url=' + urlStr);
+              }
+            }
+          } catch (e) {
+            console.log('UI_WATCHDOG_ERR: ' + String(e));
+          } finally {
+            watchdogChecking = false;
+          }
+        }
+      }
+    }
+  });
+
   var menuTarget = $.PetMenuTarget.alloc.init;
   var statusItem = $.NSStatusBar.systemStatusBar.statusItemWithLength(STATUS_VAR_LEN);
   statusItem.button.setTitle($('🤖 AI'));
@@ -367,8 +444,17 @@ function run(argv) {
   ctxMenuObj = createPetMenu(menuTarget);
   statusItem.setMenu(statusMenuObj.menu);
 
+  var watchdog = $.PetWatchdog.alloc.init;
+  var watchdogTimer = $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(
+    5.0,
+    watchdog,
+    'onTick:',
+    null,
+    true
+  );
+
   // Retain ObjC delegates/targets/menus for the lifetime of the NSApplication run loop
-  var retained = [win, webView, ucc, handler, navDelegate, menuTarget, statusItem, statusMenuObj.menu, ctxMenuObj.menu];
+  var retained = [win, webView, ucc, handler, navDelegate, menuTarget, statusItem, statusMenuObj.menu, ctxMenuObj.menu, watchdog, watchdogTimer];
   void retained;
 
   win.orderFrontRegardless;

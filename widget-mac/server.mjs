@@ -12,7 +12,7 @@ const UI_HTML_PATH = path.join(__dirname, 'ui.html');
 const VERSION_FILE = path.join(__dirname, '..', 'version.json');
 
 function loadAppMeta() {
-  const def = { version: '1.3.0-beta.2', channel: 'beta', isBeta: true };
+  const def = { version: '1.3.0-beta.3', channel: 'beta', isBeta: true };
   try {
     if (fs.existsSync(VERSION_FILE)) {
       const obj = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8'));
@@ -100,31 +100,36 @@ let isFirstSnapshot = true;
 const seenAlerts = new Set();
 
 function refreshSnapshot() {
-  const snap = collectAllStatus();
-  latestSnapshot = snap;
+  try {
+    const snap = collectAllStatus();
+    latestSnapshot = snap;
 
-  if (Array.isArray(snap.alerts)) {
-    if (isFirstSnapshot) {
-      for (const a of snap.alerts) {
-        seenAlerts.add(a.alertKey);
-        if (a.severity === 'approval' && !prefs.muted && !isSmokeTest) {
-          sendMacNotification(`AI 승인 대기 (${a.providerName})`, a.message);
-        }
-      }
-    } else {
-      for (const a of snap.alerts) {
-        if (!seenAlerts.has(a.alertKey)) {
+    if (Array.isArray(snap.alerts)) {
+      if (isFirstSnapshot) {
+        for (const a of snap.alerts) {
           seenAlerts.add(a.alertKey);
-          if (!prefs.muted && !isSmokeTest) {
-            const title = a.severity === 'approval' ? `AI 승인 대기 (${a.providerName})` : `AI 작업 오류 (${a.providerName})`;
-            sendMacNotification(title, a.message);
+          if (a.severity === 'approval' && !prefs.muted && !isSmokeTest) {
+            sendMacNotification(`AI 승인 대기 (${a.providerName})`, a.message);
+          }
+        }
+      } else {
+        for (const a of snap.alerts) {
+          if (!seenAlerts.has(a.alertKey)) {
+            seenAlerts.add(a.alertKey);
+            if (!prefs.muted && !isSmokeTest) {
+              const title = a.severity === 'approval' ? `AI 승인 대기 (${a.providerName})` : `AI 작업 오류 (${a.providerName})`;
+              sendMacNotification(title, a.message);
+            }
           }
         }
       }
     }
+    isFirstSnapshot = false;
+    return snap;
+  } catch (err) {
+    console.error('[refreshSnapshot error]', err && err.stack ? err.stack : err);
+    return latestSnapshot;
   }
-  isFirstSnapshot = false;
-  return snap;
 }
 
 function readJsonBody(req) {
@@ -244,9 +249,24 @@ function shutdown() {
   setTimeout(() => process.exit(0), 500);
 }
 
-process.on('SIGTERM', shutdown);
-process.on('SIGINT', shutdown);
+process.on('SIGTERM', () => {
+  console.log('[shutdown] SIGTERM');
+  shutdown();
+});
+process.on('SIGINT', () => {
+  console.log('[shutdown] SIGINT');
+  shutdown();
+});
 process.on('SIGHUP', () => {});
+process.on('uncaughtException', (err) => {
+  console.error('[uncaughtException]', err && err.stack ? err.stack : err);
+});
+process.on('unhandledRejection', (err) => {
+  console.error('[unhandledRejection]', err);
+});
+server.on('error', (err) => {
+  console.error('[server error]', err && err.message ? err.message : err);
+});
 
 refreshSnapshot();
 server.listen(requestedPort, '127.0.0.1', async () => {

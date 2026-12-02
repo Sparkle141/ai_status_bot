@@ -27,7 +27,10 @@ function isWeakTitle(title, nativeId) {
   const t = String(title || '').trim();
   if (!t || t === '(제목 없음)' || (nativeId && t === nativeId)) return true;
   if (/^Claude CLI ·/i.test(t)) return true;
-  if (/^\[Orca: you are in your first run/i.test(t)) return true;
+  if (/^\[Orca:/i.test(t)) return true;
+  if (/^You are working inside Orca\b/i.test(t)) return true;
+  if (/^Follow Orca worker instructions\b/i.test(t)) return true;
+  if (/^너는 Windows Orca에서 워크스페이스/i.test(t)) return true;
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(t)) return true;
   return false;
 }
@@ -108,9 +111,11 @@ function enrichTasksWithOrca(tasks, providers, orcaCtx, nowMs) {
   };
 
   const matchedOrcaSessionIds = new Set();
+  const matchedHookNativeIds = new Set();
 
   for (const t of tasks) {
     const osess = t.nativeId ? orcaCtx.sessionByNativeId.get(t.nativeId) || null : null;
+    const hook = (t.nativeId && orcaCtx.hookByNativeId) ? orcaCtx.hookByNativeId.get(t.nativeId) || null : null;
     let { parentTask, parentOrcaSess, parentTitle } = resolveParentChain(t.parentNativeId);
     if (!parentTitle && t.parentTitle) parentTitle = t.parentTitle;
 
@@ -129,6 +134,7 @@ function enrichTasksWithOrca(tasks, providers, orcaCtx, nowMs) {
 
     let workspace =
       (osess && osess.workspace)
+      || (hook && hook.workspace)
       || (parentOrcaSess && parentOrcaSess.workspace)
       || (t.cwdPath ? orcaCtx.matchByPath(t.cwdPath) : null)
       || (parentTask && parentTask.cwdPath ? orcaCtx.matchByPath(parentTask.cwdPath) : null);
@@ -182,6 +188,26 @@ function enrichTasksWithOrca(tasks, providers, orcaCtx, nowMs) {
             ? orcaCtx.sessionByOrcaId.get(osess.orchestration.creatorOrcaSessionId)
             : null;
           parentTitle = (creatorSess && creatorSess.title) || osess.orchestration.runObjective || '';
+        }
+      }
+    }
+
+    if (hook) {
+      matchedHookNativeIds.add(hook.nativeId);
+      t.orcaManaged = true;
+      const hookAgeSec = Math.max(0, Math.floor((nowMs - (hook.receivedAt || 0)) / 1000));
+      if (hook.receivedAt >= (t.updatedMs || 0) - 5000 && hookAgeSec <= 900) {
+        if (/^(working|running|in_progress|active)$/i.test(hook.state) && (t.status === 'done' || t.status === 'paused')) {
+          t.status = 'running';
+          t.statusLabel = STATUS_LABEL.running;
+          t.updatedMs = Math.max(t.updatedMs || 0, hook.receivedAt);
+          t.statusDetail = `Orca 터미널 작업 중 (${formatRelSec(hookAgeSec)})`;
+          t.orcaLive = true;
+        } else if (/^(waiting|approval|permission|prompt)$/i.test(hook.state) && t.status !== 'error') {
+          t.status = 'approval';
+          t.statusLabel = STATUS_LABEL.approval;
+          t.statusDetail = 'Orca 승인/입력 대기';
+          t.orcaLive = true;
         }
       }
     }
@@ -275,6 +301,49 @@ function enrichTasksWithOrca(tasks, providers, orcaCtx, nowMs) {
       orcaManaged: true,
       orcaLive: Boolean(osess.isLive),
       orcaSessionId: osess.orcaSessionId,
+      projectKey: ws ? ws.projectKey : '',
+      projectName: ws ? ws.projectName : '',
+      worktreeName: ws ? (ws.worktreeName || '') : '',
+      projectLabel: ws ? ws.displayLabel : '',
+      isOrcaProject: Boolean(ws)
+    });
+  }
+
+  // Emit unmatched active Orca terminal-pane hook entries (working/approval within last 15m)
+  const hookCutoff = nowMs - 15 * 60 * 1000;
+  for (const hook of (Array.isArray(orcaCtx.hooks) ? orcaCtx.hooks : [])) {
+    if (matchedHookNativeIds.has(hook.nativeId)) continue;
+    if ((hook.receivedAt || 0) < hookCutoff) continue;
+    const isWorking = /^(working|running|in_progress|active)$/i.test(hook.state);
+    const isWait = /^(waiting|approval|permission|prompt)$/i.test(hook.state);
+    if (!isWorking && !isWait) continue;
+
+    const pMeta = ORCA_PROV_META[hook.provider] || ORCA_PROV_META.orca;
+    const ws = hook.workspace;
+    const hookAgeSec = Math.max(0, Math.floor((nowMs - hook.receivedAt) / 1000));
+    const status = isWait ? 'approval' : 'running';
+    const statusDetail = isWait ? 'Orca 승인/입력 대기' : `Orca 터미널 작업 중 (${formatRelSec(hookAgeSec)})`;
+
+    tasks.push({
+      id: `hook:${hook.nativeId}`,
+      shortId: hook.nativeId.slice(0, 8),
+      providerId: pMeta.id,
+      providerName: pMeta.name,
+      providerShort: pMeta.short,
+      providerColor: pMeta.color,
+      title: oneLine(hook.prompt || (ws ? ws.displayLabel : `${pMeta.name} 터미널 작업`), 60),
+      isSubagent: false,
+      parentTitle: '',
+      status,
+      statusLabel: STATUS_LABEL[status],
+      statusDetail,
+      summary: hook.toolName ? `도구 호출(${hook.toolName})` : (hook.lastMessage || hook.prompt || '-'),
+      model: hook.model || pMeta.name,
+      cwd: hook.cwd ? path.basename(hook.cwd) : (ws && ws.folderPath ? path.basename(ws.folderPath) : ''),
+      updatedMs: hook.receivedAt,
+      orcaManaged: true,
+      orcaLive: true,
+      orcaSessionId: '',
       projectKey: ws ? ws.projectKey : '',
       projectName: ws ? ws.projectName : '',
       worktreeName: ws ? (ws.worktreeName || '') : '',

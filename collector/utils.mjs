@@ -210,6 +210,17 @@ export function openReadOnlyDb(dbPath) {
   }
 }
 
+export function isPidAlive(pid) {
+  const n = Number(pid);
+  if (!Number.isFinite(n) || n <= 0) return false;
+  try {
+    process.kill(n, 0);
+    return true;
+  } catch (err) {
+    return Boolean(err && err.code === 'EPERM');
+  }
+}
+
 export function detectMacProcesses() {
   const summary = {
     codexAppCount: 0,
@@ -226,45 +237,64 @@ export function detectMacProcesses() {
     otherAiProcs: []
   };
   try {
-    const out = execFileSync('ps', ['-axo', 'pid=,comm=,args='], {
+    // On macOS, ps puts untruncated executable path in comm= only when comm= is the last column
+    const commOut = execFileSync('ps', ['-axo', 'pid=,comm='], {
       encoding: 'utf8',
       maxBuffer: 4 * 1024 * 1024
     });
-    for (const line of out.split(/\r?\n/)) {
-      const m = line.trim().match(/^(\d+)\s+(\S+)\s*(.*)$/);
+    const commByPid = new Map();
+    for (const line of commOut.split(/\r?\n/)) {
+      const m = line.trim().match(/^(\d+)\s+(.+)$/);
+      if (m) commByPid.set(Number(m[1]), m[2].trim());
+    }
+
+    const argsOut = execFileSync('ps', ['-wwaxo', 'pid=,args='], {
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024
+    });
+    for (const line of argsOut.split(/\r?\n/)) {
+      const m = line.trim().match(/^(\d+)\s+(.*)$/);
       if (!m) continue;
       const pid = Number(m[1]);
-      const comm = path.basename(m[2] || '').toLowerCase();
-      const args = String(m[3] || '');
-      const full = `${comm} ${args}`.toLowerCase();
+      const args = String(m[2] || '');
+      const execPath = commByPid.get(pid) || args.split(/\s+/)[0] || '';
+      const comm = path.basename(execPath).toLowerCase();
+      const execLow = execPath.toLowerCase();
+      const argsLow = args.toLowerCase();
 
-      if (full.includes('/codex.app/') || comm === 'codex desktop') {
+      if (
+        execLow.includes('/orca.app/')
+        || execLow.includes('/orca agents.app/')
+        || comm === 'orca'
+        || comm === 'orca-provider-exec'
+        || comm === 'orca-sidecar'
+      ) {
+        summary.orcaCount++;
+      } else if (execLow.includes('/codex.app/') || comm === 'codex desktop') {
         summary.codexAppCount++;
       } else if (comm === 'codex') {
         if (/\bapp-server\b/.test(args)) summary.codexAppServerPids.push(pid);
         else if (/\bexec-server\b/.test(args)) summary.codexExecServerPids.push(pid);
         else summary.codexCliOtherPids.push(pid);
-      } else if (full.includes('/claude.app/')) {
+      } else if (execLow.includes('/claude.app/')) {
         summary.claudeDesktopCount++;
       } else if (comm === 'claude') {
         summary.claudeCliPids.push(pid);
       } else if (comm === 'coworkd' || comm === 'cowork-svc') {
         summary.coworkSvcPids.push(pid);
-      } else if (full.includes('/antigravity.app/') || comm === 'antigravity') {
+      } else if (execLow.includes('/antigravity.app/') || comm === 'antigravity') {
         summary.antigravityCount++;
       } else if (comm === 'agy') {
         summary.agyCliPids.push(pid);
-      } else if (comm.includes('language_server') && full.includes('antigravity')) {
+      } else if (comm.includes('language_server') && (execLow.includes('antigravity') || argsLow.includes('antigravity'))) {
         summary.languageServerCount++;
-      } else if (full.includes('/orca.app/') || comm === 'orca') {
-        summary.orcaCount++;
-      } else if (comm === 'cursor' || full.includes('/cursor.app/')) {
+      } else if (comm === 'cursor' || execLow.includes('/cursor.app/')) {
         summary.otherAiProcs.push({ name: 'cursor', pid });
       } else if (comm === 'ollama') {
         summary.otherAiProcs.push({ name: 'ollama', pid });
-      } else if (full.includes('/lm studio.app/') || comm === 'lm-studio') {
+      } else if (execLow.includes('/lm studio.app/') || comm === 'lm-studio') {
         summary.otherAiProcs.push({ name: 'lm-studio', pid });
-      } else if (comm === 'windsurf' || full.includes('/windsurf.app/')) {
+      } else if (comm === 'windsurf' || execLow.includes('/windsurf.app/')) {
         summary.otherAiProcs.push({ name: 'windsurf', pid });
       } else if (comm === 'gemini') {
         summary.otherAiProcs.push({ name: 'gemini', pid });

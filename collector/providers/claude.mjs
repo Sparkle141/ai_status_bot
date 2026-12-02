@@ -6,6 +6,7 @@ import {
   formatBytes,
   formatRelSec,
   formatRemainingUntil,
+  isPidAlive,
   oneLine,
   parseIsoMs,
   readHeadUtf8,
@@ -252,7 +253,8 @@ function readClaudeJsonlTail(filePath) {
       hasError: false,
       summary: '',
       detailText: '',
-      lastModel: ''
+      lastModel: '',
+      aiTitle: ''
     };
   }
   const lines = tail.text.split(/\r?\n/).filter(Boolean);
@@ -266,6 +268,7 @@ function readClaudeJsonlTail(filePath) {
   let summary = '';
   let detailText = '';
   let lastModel = '';
+  let aiTitle = '';
 
   for (let i = lines.length - 1; i >= 0; i--) {
     let o;
@@ -276,6 +279,10 @@ function readClaudeJsonlTail(filePath) {
     }
     const ts = parseIsoMs(o.timestamp);
     if (ts && ts > lastTsMs) lastTsMs = ts;
+
+    if (!aiTitle && o.type === 'ai-title' && typeof o.aiTitle === 'string' && o.aiTitle.trim()) {
+      aiTitle = o.aiTitle.trim();
+    }
 
     if (!lastModel && o.type === 'assistant' && o.message && o.message.model && o.message.model !== '<synthetic>') {
       lastModel = String(o.message.model);
@@ -354,7 +361,8 @@ function readClaudeJsonlTail(filePath) {
     hasError,
     summary,
     detailText,
-    lastModel
+    lastModel,
+    aiTitle
   };
 }
 
@@ -781,10 +789,31 @@ export function collectClaude(nowMs, proc, orcaCtx = null) {
   cliFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
   const cliJsonlById = new Map();
+  const liveSessionById = new Map();
   for (const cf of cliFiles) {
     if (/\.jsonl$/i.test(cf.name) && !/[/\\]subagents[/\\]/i.test(cf.fp)) {
       const stem = path.basename(cf.name, '.jsonl');
       if (!cliJsonlById.has(stem)) cliJsonlById.set(stem, cf);
+    } else if (/\.json$/i.test(cf.name) && cf.size < 512 * 1024) {
+      const obj = readJsonSafe(cf.fp);
+      if (obj && obj.sessionId) {
+        const sid = String(obj.sessionId);
+        const alive = obj.pid ? isPidAlive(obj.pid) : false;
+        const status = String(obj.status || '').toLowerCase();
+        const statusTs = Number(obj.statusUpdatedAt || obj.updatedAt || cf.mtimeMs || 0);
+        const prev = liveSessionById.get(sid);
+        if (!prev || (alive && !prev.alive) || (alive === prev.alive && statusTs > prev.statusTs)) {
+          liveSessionById.set(sid, {
+            pid: Number(obj.pid || 0),
+            alive,
+            status,
+            statusTs,
+            name: String(obj.name || ''),
+            nameSource: String(obj.nameSource || ''),
+            cwd: obj.cwd ? stripLongPrefix(obj.cwd) : ''
+          });
+        }
+      }
     }
   }
 
@@ -815,7 +844,7 @@ export function collectClaude(nowMs, proc, orcaCtx = null) {
       if (cf) jsonlTail = readClaudeJsonlTail(cf.fp);
     }
 
-    const updatedMs = Math.max(
+    let updatedMs = Math.max(
       lf.mtimeMs,
       Number(d.lastActivityAt || 0),
       Number(d.lastTurnEdgeAt || 0),
@@ -824,7 +853,7 @@ export function collectClaude(nowMs, proc, orcaCtx = null) {
     );
     if (updatedMs < cutoff24h) continue;
 
-    const idleSec = Math.max(0, Math.floor((nowMs - updatedMs) / 1000));
+    let idleSec = Math.max(0, Math.floor((nowMs - updatedMs) / 1000));
     let isTurnEnded = false;
     if (jsonlTail && jsonlTail.exists) {
       isTurnEnded = jsonlTail.isTurnEnded;
@@ -857,6 +886,21 @@ export function collectClaude(nowMs, proc, orcaCtx = null) {
     } else {
       status = 'done';
       statusDetail = isTurnEnded || d.postTurnSummary?.status_category === 'completed' ? '완료' : `대기 (${formatRelSec(idleSec)})`;
+    }
+
+    const liveSess = d.cliSessionId ? liveSessionById.get(d.cliSessionId) : null;
+    if (liveSess && liveSess.alive) {
+      if (liveSess.status === 'busy' || liveSess.status === 'running' || liveSess.status === 'working') {
+        if (status !== 'approval' && !(status === 'error' && (jsonlTail ? jsonlTail.lastTsMs : 0) > liveSess.statusTs)) {
+          updatedMs = Math.max(updatedMs, liveSess.statusTs || 0);
+          idleSec = Math.max(0, Math.floor((nowMs - updatedMs) / 1000));
+          status = 'running';
+          statusDetail = `진행 중 (${formatRelSec(idleSec)})`;
+        }
+      } else if (liveSess.status === 'waiting' || liveSess.status === 'approval' || liveSess.status === 'permission') {
+        status = 'approval';
+        statusDetail = '승인/응답 대기';
+      }
     }
 
     const modelStr = `${d.model || (jsonlTail && jsonlTail.lastModel) || '-'}${d.effort ? ` (${d.effort})` : ''}`;
@@ -902,7 +946,7 @@ export function collectClaude(nowMs, proc, orcaCtx = null) {
       const head = readClaudeJsonlHead(cf.fp);
       const isSub = isSubagentFile || head.isSidechain;
       const tail = readClaudeJsonlTail(cf.fp);
-      const updatedMs = Math.max(tail.lastTsMs || 0, tail.mtimeMs || cf.mtimeMs);
+      let updatedMs = Math.max(tail.lastTsMs || 0, tail.mtimeMs || cf.mtimeMs);
       if (updatedMs < cutoff24h) continue;
 
       const dirAboveSub = isSubagentFile ? path.basename(path.dirname(path.dirname(cf.fp))) : '';
@@ -914,9 +958,10 @@ export function collectClaude(nowMs, proc, orcaCtx = null) {
       const meta = isSubagentFile ? readJsonSafe(path.join(path.dirname(cf.fp), `${stem}.meta.json`)) : null;
       const customTitleObj = !isSub ? readJsonSafe(path.join(path.dirname(cf.fp), stem, 'custom-title.json')) : null;
       const customTitle = customTitleObj ? (customTitleObj.customTitle || customTitleObj.title || '') : '';
+      const liveSess = !isSub ? liveSessionById.get(stem) : null;
 
       const isTurnEnded = tail.isTurnEnded || Boolean(meta && meta.finished === true);
-      const idleSec = Math.max(0, Math.floor((nowMs - updatedMs) / 1000));
+      let idleSec = Math.max(0, Math.floor((nowMs - updatedMs) / 1000));
       const isAskTool = /AskUserQuestion|ExitPlanMode|permission/i.test(tail.pendingToolName || '');
 
       let status = 'done';
@@ -935,11 +980,26 @@ export function collectClaude(nowMs, proc, orcaCtx = null) {
         statusDetail = `보류/유휴 (${formatRelSec(idleSec)})`;
       }
 
-      const cwdPath = stripLongPrefix(head.cwd || '');
+      if (liveSess && liveSess.alive) {
+        if (liveSess.status === 'busy' || liveSess.status === 'running' || liveSess.status === 'working') {
+          if (status !== 'approval' && !(status === 'error' && tail.lastTsMs > liveSess.statusTs)) {
+            updatedMs = Math.max(updatedMs, liveSess.statusTs || 0);
+            idleSec = Math.max(0, Math.floor((nowMs - updatedMs) / 1000));
+            status = 'running';
+            statusDetail = `${isSub ? '서브에이전트 작업 중' : 'CLI 작업 중'} (${formatRelSec(idleSec)})`;
+          }
+        } else if (liveSess.status === 'waiting' || liveSess.status === 'approval' || liveSess.status === 'permission') {
+          status = 'approval';
+          statusDetail = '승인/응답 대기';
+        }
+      }
+
+      const cwdPath = stripLongPrefix(head.cwd || (liveSess ? liveSess.cwd : '') || '');
       const cwd = cwdPath ? path.basename(cwdPath) : '';
+      const liveName = liveSess && liveSess.name && liveSess.name !== 'Home' && liveSess.nameSource !== 'derived' ? liveSess.name : '';
       const title = isSub
         ? oneLine((meta && meta.description) || head.firstUserText || `서브에이전트 · ${stem.slice(0, 12)}`, 60)
-        : oneLine(customTitle || head.firstUserText || `Claude CLI · ${stem.slice(0, 8)}`, 60);
+        : oneLine(customTitle || tail.aiTitle || liveName || head.firstUserText || `Claude CLI · ${stem.slice(0, 8)}`, 60);
       const model = (meta && meta.model) || tail.lastModel || 'Claude CLI';
 
       tasks.push({
@@ -967,9 +1027,30 @@ export function collectClaude(nowMs, proc, orcaCtx = null) {
     } else if (/\.json$/i.test(cf.name)) {
       const obj = cf.size < 512 * 1024 ? readJsonSafe(cf.fp) : null;
       if (obj && obj.sessionId && (linkedCliIds.has(obj.sessionId) || cliJsonlById.has(obj.sessionId))) continue;
-      const idleSec = Math.max(0, Math.floor((nowMs - cf.mtimeMs) / 1000));
-      const status = idleSec <= 300 ? 'running' : (idleSec <= 1800 ? 'paused' : 'done');
+      const alive = obj && obj.pid ? isPidAlive(obj.pid) : false;
+      const rawSt = String((obj && obj.status) || '').toLowerCase();
+      const updatedMs = Number((obj && (obj.statusUpdatedAt || obj.updatedAt)) || cf.mtimeMs);
+      const idleSec = Math.max(0, Math.floor((nowMs - updatedMs) / 1000));
+      if (!alive && idleSec > 86400) continue;
+
+      let status = 'done';
+      let statusDetail = STATUS_LABEL.done;
+      if (alive && (rawSt === 'busy' || rawSt === 'running' || rawSt === 'working')) {
+        status = 'running';
+        statusDetail = `CLI 작업 중 (${formatRelSec(idleSec)})`;
+      } else if (alive && (rawSt === 'waiting' || rawSt === 'approval' || rawSt === 'permission')) {
+        status = 'approval';
+        statusDetail = '승인/응답 대기';
+      } else if (rawSt === 'idle') {
+        status = 'done';
+        statusDetail = '완료';
+      } else {
+        status = idleSec <= 300 ? 'running' : (idleSec <= 1800 ? 'paused' : 'done');
+        statusDetail = STATUS_LABEL[status];
+      }
+
       const cwdPath = obj && obj.cwd ? stripLongPrefix(obj.cwd) : '';
+      const rawTitle = (obj && ((obj.name && obj.name !== 'Home' && obj.nameSource !== 'derived' ? obj.name : '') || obj.title || obj.sessionId)) || path.basename(cf.name, '.json');
       tasks.push({
         id: `clijson:${cf.name}`,
         shortId: path.basename(cf.name, '.json').slice(0, 8),
@@ -979,16 +1060,16 @@ export function collectClaude(nowMs, proc, orcaCtx = null) {
         providerName: 'Claude',
         providerShort: 'Cld',
         providerColor: '#D97757',
-        title: (obj && (obj.title || obj.sessionId)) || path.basename(cf.name, '.json'),
+        title: rawTitle,
         isSubagent: false,
         status,
         statusLabel: STATUS_LABEL[status],
-        statusDetail: STATUS_LABEL[status],
+        statusDetail,
         summary: obj && obj.cwd ? `작업폴더: ${obj.cwd}` : `세션 파일 (${formatBytes(cf.size)})`,
         model: 'Claude CLI',
         cwdPath,
         cwd: cwdPath ? path.basename(cwdPath) : '',
-        updatedMs: cf.mtimeMs
+        updatedMs
       });
     }
   }

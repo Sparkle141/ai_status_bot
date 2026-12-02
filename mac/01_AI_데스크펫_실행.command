@@ -84,7 +84,7 @@ if [ -z "$URL" ]; then
   exit 1
 fi
 
-UI_PID="$(spawn_detached "$UI_LOG_FILE" /usr/bin/osascript -l JavaScript "$WIDGET_DIR/desk-pet-window.jxa" "$URL" "$SERVER_PID")"
+UI_PID="$(spawn_detached "$UI_LOG_FILE" /usr/bin/osascript -l JavaScript "$WIDGET_DIR/desk-pet-window.jxa" "$URL" "$SERVER_PID" "$NODE_BIN" "$WIDGET_DIR/server.mjs")"
 
 UI_STARTED=0
 for _ in $(seq 1 60); do

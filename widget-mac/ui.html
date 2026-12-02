@@ -828,7 +828,8 @@ let expandedTaskKey = '';
 let isExpanded = !isNativeMac; // Browser preview opens expanded; native Mac pet starts compact
 let prefs = { topmost: true, muted: false, character: 'robot' };
 let syncedInitialPrefs = false;
-let appMeta = { version: '1.3.0-beta.2', channel: 'beta', isBeta: true };
+let fetchFailCount = 0;
+let appMeta = { version: '1.3.0-beta.3', channel: 'beta', isBeta: true };
 let currentState = 'idle';
 
 function postNative(payload) {
@@ -1183,8 +1184,9 @@ async function sendTaskOverride(payload) {
 async function fetchStatus() {
   try {
     const res = await fetch('/api/status', { cache: 'no-store' });
-    if (!res.ok) return;
+    if (!res.ok) throw new Error('HTTP ' + res.status);
     const payload = await res.json();
+    fetchFailCount = 0;
     latestData = payload.snapshot;
     if (payload.meta) {
       appMeta = { ...appMeta, ...payload.meta };
@@ -1206,7 +1208,13 @@ async function fetchStatus() {
     document.getElementById('compactQuotaText').textContent = latestData.compactQuotaText || '로컬 잔여량 확인 중';
     document.getElementById('compactView').title = `${latestData.petSpeech}\n(클릭: 대시보드 열기 · 드래그: 이동 · 우클릭: 메뉴)`;
     if (isExpanded) renderDashboard();
-  } catch {}
+  } catch {
+    fetchFailCount++;
+    if (fetchFailCount >= 3) {
+      document.getElementById('compactStateText').textContent = '서버 재연결 중...';
+      document.getElementById('footerInfoText').textContent = '서버 연결 끊김 · 자동 복구 대기 중';
+    }
+  }
 }
 
 // Dragging + Click-to-Expand on Compact Pet & Header
@@ -1282,7 +1290,10 @@ document.getElementById('btnMute').onclick = async () => {
 };
 document.getElementById('btnExternalDir').onclick = () => fetch('/api/open-external', { method: 'POST' });
 document.getElementById('btnQuit').onclick = async () => {
-  postNative({ cmd: 'quit' });
+  if (isNativeMac) {
+    postNative({ cmd: 'quit' });
+    return;
+  }
   await fetch('/api/quit', { method: 'POST' }).catch(() => {});
   window.close();
 };

@@ -416,7 +416,7 @@ export function collectCodex(nowMs, proc, orcaCtx = null) {
           FROM threads
           WHERE updated_at >= ?
           ORDER BY updated_at DESC
-          LIMIT 30
+          LIMIT 60
         `).all(cutoff24h);
 
         // Pre-seed parent title map from current rows and fetch any older parent threads

@@ -1,5 +1,14 @@
 # AI Desk Pet 변경 이력 (Changelog)
 
+## v1.3.0-beta.3 (2026-12-02) · 베타
+- **macOS 실시간 AI 작업 감지 누락 수정**:
+  - `detectMacProcesses()`에서 macOS `ps -axo pid=,comm=,args=`가 `comm=`을 16자(`/Users/seungsoo/`)로 자르던 문제를 `ps -axo pid=,comm=` + `ps -wwaxo pid=,args=` 2단계 매핑으로 해결해 Claude CLI, Codex `app-server`/`codex`, Antigravity `agy` CLI 프로세스를 정확히 인식합니다.
+  - Claude CLI의 실시간 세션 상태 파일(`sessions/<pid>.json`의 `status: "busy"` 및 `ai-title`)을 살아 있는 PID 기준으로 결합해 JSONL 턴 기록 전에도 즉시 `작업 중`으로 표시합니다.
+  - Orca IDE `codex-accounts/*/home`, `agent-hooks/last-status.db`(터미널 창 에이전트 훅), 활성 `orchestration.db` 디스패치를 추가 연동하고 Orca 보일러플레이트 프롬프트 대신 실제 대화 제목을 표시합니다 (`codex.mjs` 스레드 조회 상한도 30→60 확대).
+- **서버 비정상 종료 대비 UI 자가 복구(Watchdog) 및 재연결 표시**:
+  - `desk-pet-window.jxa`에 5초 주기 `PetWatchdog` 타이머를 추가해 백엔드 `server.mjs`가 예기치 않게 종료되면 자동으로 재기동·재연결합니다.
+  - `server.mjs`에 스냅샷 수집 예외 격리 및 전역 오류 로깅을 추가하고, `ui.html`이 서버 통신 연속 실패 시 `서버 재연결 중...` 상태를 표시하도록 개선했습니다.
+
 ## v1.3.0-beta.2 (2026-12-02) · 베타
 - **macOS 위젯 미실행(터미널만 뜨고 펫이 안 뜨던 문제) 수정**:
   - `desk-pet-window.jxa`에서 `ObjC.registerSubclass`의 미존재 프로토콜 선언(`WKScriptMessageHandler`, `-2700` 오류)을 제거하고, `drawsBackground` 설정값을 JXA에서 유효한 `$(false)`로 수정했습니다 (`$.NO`가 `undefined`로 평가되던 문제).
