@@ -2,8 +2,17 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-NODE_BIN="$("$SCRIPT_DIR/widget-mac/resolve-node.sh")"
-RENDER_JS="$SCRIPT_DIR/collector/render-cli.mjs"
+if [ -d "$SCRIPT_DIR/widget-mac" ]; then
+  ROOT_DIR="$SCRIPT_DIR"
+elif [ -d "$SCRIPT_DIR/../widget-mac" ]; then
+  ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+else
+  echo "widget-mac 폴더를 찾을 수 없습니다 ($SCRIPT_DIR)." >&2
+  exit 1
+fi
+WIDGET_DIR="$ROOT_DIR/widget-mac"
+NODE_BIN="$(bash "$WIDGET_DIR/resolve-node.sh")"
+RENDER_JS="$ROOT_DIR/collector/render-cli.mjs"
 
 while true; do
   clear

@@ -827,7 +827,8 @@ let activeFilter = 'all';
 let expandedTaskKey = '';
 let isExpanded = !isNativeMac; // Browser preview opens expanded; native Mac pet starts compact
 let prefs = { topmost: true, muted: false, character: 'robot' };
-let appMeta = { version: '1.3.0-beta.1', channel: 'beta', isBeta: true };
+let syncedInitialPrefs = false;
+let appMeta = { version: '1.3.0-beta.2', channel: 'beta', isBeta: true };
 let currentState = 'idle';
 
 function postNative(payload) {
@@ -1194,6 +1195,10 @@ async function fetchStatus() {
       prefs = { ...prefs, ...payload.prefs };
       updateToggleButtons();
       applyCharacter(prefs.character, false);
+      if (isNativeMac && !syncedInitialPrefs) {
+        syncedInitialPrefs = true;
+        postNative({ cmd: 'topmost', value: Boolean(prefs.topmost) });
+      }
     }
     if (!latestData) return;
     applyPetTheme(latestData.overallState);
@@ -1294,6 +1299,15 @@ document.querySelectorAll('#filterTabs button').forEach(btn => {
 const ctxMenu = document.getElementById('ctxMenu');
 document.getElementById('root').addEventListener('contextmenu', e => {
   e.preventDefault();
+  if (isNativeMac) {
+    postNative({
+      cmd: 'contextMenu',
+      character: prefs.character,
+      topmost: prefs.topmost,
+      muted: prefs.muted
+    });
+    return;
+  }
   ctxMenu.style.display = 'block';
   ctxMenu.style.left = Math.min(e.clientX, window.innerWidth - 195) + 'px';
   ctxMenu.style.top = Math.min(e.clientY, window.innerHeight - 260) + 'px';
@@ -1306,12 +1320,14 @@ document.getElementById('ctxMute').onclick = () => document.getElementById('btnM
 document.getElementById('ctxReset').onclick = () => postNative({ cmd: 'resetPos' });
 document.getElementById('ctxQuit').onclick = () => document.getElementById('btnQuit').click();
 
-// Expose hook for JXA status bar menu
+// Expose hook for JXA status bar & native context menu
 window.__petCommand = (cmd) => {
   if (cmd === 'toggle') setExpanded(!isExpanded);
   else if (cmd === 'refresh') document.getElementById('btnRefresh').click();
   else if (cmd === 'topmost') document.getElementById('btnTopmost').click();
+  else if (cmd === 'mute') document.getElementById('btnMute').click();
   else if (cmd === 'resetPos') postNative({ cmd: 'resetPos' });
+  else if (typeof cmd === 'string' && cmd.startsWith('char:')) applyCharacter(cmd.slice(5), true);
 };
 
 applyCharacter(prefs.character, false);

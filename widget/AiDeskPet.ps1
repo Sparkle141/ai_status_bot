@@ -10,7 +10,7 @@ Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, Sys
 $script:ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:ProjectRoot = Split-Path -Parent $script:ScriptRoot
 $script:VersionFile = Join-Path $script:ProjectRoot 'version.json'
-$script:AppVersion = '1.3.0-beta.1'
+$script:AppVersion = '1.3.0-beta.2'
 $script:AppChannel = 'stable'
 try {
     if (Test-Path -LiteralPath $script:VersionFile) {

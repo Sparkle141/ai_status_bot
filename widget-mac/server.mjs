@@ -12,7 +12,7 @@ const UI_HTML_PATH = path.join(__dirname, 'ui.html');
 const VERSION_FILE = path.join(__dirname, '..', 'version.json');
 
 function loadAppMeta() {
-  const def = { version: '1.3.0-beta.1', channel: 'beta', isBeta: true };
+  const def = { version: '1.3.0-beta.2', channel: 'beta', isBeta: true };
   try {
     if (fs.existsSync(VERSION_FILE)) {
       const obj = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8'));
@@ -246,6 +246,7 @@ function shutdown() {
 
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
+process.on('SIGHUP', () => {});
 
 refreshSnapshot();
 server.listen(requestedPort, '127.0.0.1', async () => {

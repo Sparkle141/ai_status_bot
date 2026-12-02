@@ -16,7 +16,7 @@
 node scripts/build-dist.mjs --channel stable --version 1.2.1
 
 # 베타 릴리즈 패키징 (dist/beta/v<버전>/, 정식본 별칭 미변경, BETA 배지 및 별도 상태 파일 사용)
-node scripts/build-dist.mjs --channel beta --version 1.3.0-beta.1
+node scripts/build-dist.mjs --channel beta --version 1.3.0-beta.2
 ```
 
 ---

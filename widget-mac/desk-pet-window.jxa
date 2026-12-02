@@ -2,28 +2,82 @@ ObjC.import('Cocoa');
 ObjC.import('WebKit');
 ObjC.import('Foundation');
 
+function numConst(name, fallback) {
+  var raw = $[name];
+  if (raw === undefined || raw === null) return fallback;
+  var n = Number(raw);
+  return isNaN(n) ? fallback : n;
+}
+
+function getVisibleFrame(winRef) {
+  var scr = null;
+  try {
+    if (winRef && !winRef.isNil()) {
+      var ws = winRef.screen;
+      if (ws && !ws.isNil()) scr = ws;
+    }
+  } catch (e) {}
+  try {
+    if (!scr) {
+      var ms = $.NSScreen.mainScreen;
+      if (ms && !ms.isNil()) scr = ms;
+    }
+  } catch (e) {}
+  try {
+    if (!scr) {
+      var screens = $.NSScreen.screens;
+      if (screens && !screens.isNil() && Number(screens.count) > 0) {
+        var first = screens.objectAtIndex(0);
+        if (first && !first.isNil()) scr = first;
+      }
+    }
+  } catch (e) {}
+
+  if (scr) {
+    try {
+      return scr.visibleFrame;
+    } catch (e) {}
+  }
+  return { origin: { x: 0, y: 0 }, size: { width: 1440, height: 900 } };
+}
+
 function run(argv) {
   var urlStr = argv.length > 0 ? String(argv[0]) : 'http://127.0.0.1:47821';
   var serverPid = argv.length > 1 ? String(argv[1]) : '';
 
+  var POLICY_ACCESSORY = numConst('NSApplicationActivationPolicyAccessory', 1);
+  var MASK_BORDERLESS = numConst('NSWindowStyleMaskBorderless', 0);
+  var BACKING_BUFFERED = numConst('NSBackingStoreBuffered', 2);
+  var LEVEL_FLOATING = numConst('NSFloatingWindowLevel', 3);
+  var LEVEL_NORMAL = numConst('NSNormalWindowLevel', 0);
+  var BEHAVIOR_ALL_SPACES = numConst('NSWindowCollectionBehaviorCanJoinAllSpaces', 1);
+  var BEHAVIOR_FULLSCREEN_AUX = numConst('NSWindowCollectionBehaviorFullScreenAuxiliary', 256);
+  var RESIZE_W = numConst('NSViewWidthSizable', 2);
+  var RESIZE_H = numConst('NSViewHeightSizable', 16);
+  var STATUS_VAR_LEN = numConst('NSVariableStatusItemLength', -1);
+
   var app = $.NSApplication.sharedApplication;
-  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  app.setActivationPolicy(POLICY_ACCESSORY);
 
   var COMPACT_W = 345;
   var COMPACT_H = 92;
   var EXPANDED_W = 450;
   var EXPANDED_H = 645;
 
-  var screenFrame = $.NSScreen.mainScreen.visibleFrame;
+  var screenFrame = getVisibleFrame(null);
   var initX = screenFrame.origin.x + screenFrame.size.width - COMPACT_W - 18;
   var initY = screenFrame.origin.y + 24;
 
   var petOriginX = initX;
   var petOriginY = initY;
   var isExpanded = false;
+  var win = null;
+  var webViewRef = null;
+  var ctxMenuObj = null;
+  var statusMenuObj = null;
 
-  function clampFrame(x, y, w, h) {
-    var vf = $.NSScreen.mainScreen.visibleFrame;
+  function clampFrame(x, y, w, h, winRef) {
+    var vf = getVisibleFrame(winRef);
     var minX = vf.origin.x + 8;
     var maxX = Math.max(minX, vf.origin.x + vf.size.width - w - 8);
     var minY = vf.origin.y + 8;
@@ -34,38 +88,73 @@ function run(argv) {
     };
   }
 
+  ObjC.registerSubclass({
+    name: 'PetWindow',
+    superclass: 'NSWindow',
+    methods: {
+      'canBecomeKeyWindow': {
+        types: ['bool', []],
+        implementation: function () {
+          return true;
+        }
+      },
+      'canBecomeMainWindow': {
+        types: ['bool', []],
+        implementation: function () {
+          return true;
+        }
+      }
+    }
+  });
+
   var winRect = $.NSMakeRect(initX, initY, COMPACT_W, COMPACT_H);
-  var win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
+  win = $.PetWindow.alloc.initWithContentRectStyleMaskBackingDefer(
     winRect,
-    $.NSWindowStyleMaskBorderless,
-    $.NSBackingStoreBuffered,
+    MASK_BORDERLESS,
+    BACKING_BUFFERED,
     false
   );
   win.setOpaque(false);
   win.setBackgroundColor($.NSColor.clearColor);
   win.setHasShadow(false);
-  win.setLevel($.NSFloatingWindowLevel);
-  win.setCollectionBehavior(
-    $.NSWindowCollectionBehaviorCanJoinAllSpaces |
-    $.NSWindowCollectionBehaviorFullScreenAuxiliary
-  );
-
-  var webViewRef = null;
+  win.setHidesOnDeactivate(false);
+  win.setLevel(LEVEL_FLOATING);
+  win.setCollectionBehavior(BEHAVIOR_ALL_SPACES | BEHAVIOR_FULLSCREEN_AUX);
 
   function terminateAll() {
     if (serverPid && /^\d+$/.test(serverPid)) {
       try {
-        var task = $.NSTask.launchedTaskWithLaunchPathArguments('/bin/kill', ['-TERM', serverPid]);
-        void task;
+        $.NSTask.launchedTaskWithLaunchPathArguments($('/bin/kill'), $(['-TERM', serverPid]));
       } catch (e) {}
     }
+    try {
+      var pidPath = $(ObjC.unwrap($.NSHomeDirectory()) + '/.ai-desk-pet/mac-pet.pid');
+      $.NSFileManager.defaultManager.removeItemAtPathError(pidPath, null);
+    } catch (e) {}
     app.terminate(null);
+  }
+
+  function evalPetCommand(cmd) {
+    if (!webViewRef) return;
+    var js = 'window.__petCommand && window.__petCommand(' + JSON.stringify(cmd) + '); void 0;';
+    webViewRef.evaluateJavaScriptCompletionHandler($(js), null);
+  }
+
+  function syncMenuCheckmarks(menuObj, activeChar) {
+    if (!menuObj || !menuObj.charItems) return;
+    var keys = ['robot', 'speaki', 'dororong'];
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      var item = menuObj.charItems[k];
+      if (item) {
+        item.setState(k === activeChar ? 1 : 0);
+      }
+    }
   }
 
   ObjC.registerSubclass({
     name: 'PetMessageHandler',
     superclass: 'NSObject',
-    protocols: ['WKScriptMessageHandler'],
     methods: {
       'userContentController:didReceiveScriptMessage:': {
         types: ['void', ['id', 'id']],
@@ -77,7 +166,7 @@ function run(argv) {
           if (body.cmd === 'dragDelta') {
             var dx = Number(body.dx || 0);
             var dy = Number(body.dy || 0);
-            var clamped = clampFrame(frame.origin.x + dx, frame.origin.y - dy, frame.size.width, frame.size.height);
+            var clamped = clampFrame(frame.origin.x + dx, frame.origin.y - dy, frame.size.width, frame.size.height, win);
             win.setFrameOrigin($.NSMakePoint(clamped.x, clamped.y));
             if (!isExpanded) {
               petOriginX = clamped.x;
@@ -89,26 +178,62 @@ function run(argv) {
               petOriginY = frame.origin.y;
             }
             isExpanded = true;
-            var ec = clampFrame(petOriginX, petOriginY - (EXPANDED_H - COMPACT_H), EXPANDED_W, EXPANDED_H);
+            var ec = clampFrame(petOriginX, petOriginY - (EXPANDED_H - COMPACT_H), EXPANDED_W, EXPANDED_H, win);
             win.setFrameDisplayAnimate($.NSMakeRect(ec.x, ec.y, EXPANDED_W, EXPANDED_H), true, false);
           } else if (body.cmd === 'collapse') {
             isExpanded = false;
-            var cc = clampFrame(petOriginX, petOriginY, COMPACT_W, COMPACT_H);
+            var cc = clampFrame(petOriginX, petOriginY, COMPACT_W, COMPACT_H, win);
             win.setFrameDisplayAnimate($.NSMakeRect(cc.x, cc.y, COMPACT_W, COMPACT_H), true, false);
           } else if (body.cmd === 'topmost') {
             var isTop = Boolean(body.value);
-            win.setLevel(isTop ? $.NSFloatingWindowLevel : $.NSNormalWindowLevel);
+            win.setLevel(isTop ? LEVEL_FLOATING : LEVEL_NORMAL);
           } else if (body.cmd === 'resetPos') {
-            var vf = $.NSScreen.mainScreen.visibleFrame;
+            var vf = getVisibleFrame(win);
             petOriginX = vf.origin.x + vf.size.width - COMPACT_W - 18;
             petOriginY = vf.origin.y + 24;
             var w = isExpanded ? EXPANDED_W : COMPACT_W;
             var h = isExpanded ? EXPANDED_H : COMPACT_H;
-            var rc = clampFrame(petOriginX, petOriginY, w, h);
+            var rc = clampFrame(petOriginX, petOriginY, w, h, win);
             win.setFrameOrigin($.NSMakePoint(rc.x, rc.y));
+          } else if (body.cmd === 'contextMenu') {
+            if (body.character) {
+              syncMenuCheckmarks(ctxMenuObj, String(body.character));
+              syncMenuCheckmarks(statusMenuObj, String(body.character));
+            }
+            if (ctxMenuObj && ctxMenuObj.menu) {
+              var mouseLoc = $.NSEvent.mouseLocation;
+              ctxMenuObj.menu.popUpMenuPositioningItemAtLocationInView(null, mouseLoc, null);
+            }
           } else if (body.cmd === 'quit') {
             terminateAll();
           }
+        }
+      }
+    }
+  });
+
+  ObjC.registerSubclass({
+    name: 'PetNavDelegate',
+    superclass: 'NSObject',
+    methods: {
+      'webView:didFinishNavigation:': {
+        types: ['void', ['id', 'id']],
+        implementation: function () {
+          console.log('UI_NAV_OK');
+        }
+      },
+      'webView:didFailProvisionalNavigation:withError:': {
+        types: ['void', ['id', 'id', 'id']],
+        implementation: function (wv, nav, err) {
+          var msg = err && !err.isNil() ? ObjC.unwrap(err.localizedDescription) : 'unknown';
+          console.log('UI_NAV_ERR: ' + msg);
+        }
+      },
+      'webView:didFailNavigation:withError:': {
+        types: ['void', ['id', 'id', 'id']],
+        implementation: function (wv, nav, err) {
+          var msg = err && !err.isNil() ? ObjC.unwrap(err.localizedDescription) : 'unknown';
+          console.log('UI_NAV_ERR: ' + msg);
         }
       }
     }
@@ -121,16 +246,16 @@ function run(argv) {
   config.setUserContentController(ucc);
 
   var webView = $.WKWebView.alloc.initWithFrameConfiguration($.NSMakeRect(0, 0, COMPACT_W, COMPACT_H), config);
-  webView.setValueForKey($.NO, $('drawsBackground'));
-  webView.setAutoresizingMask($.NSViewWidthSizable | $.NSViewHeightSizable);
+  webView.setValueForKey($(false), $('drawsBackground'));
+  webView.setAutoresizingMask(RESIZE_W | RESIZE_H);
+  var navDelegate = $.PetNavDelegate.alloc.init;
+  webView.setNavigationDelegate(navDelegate);
   webViewRef = webView;
 
   win.setContentView(webView);
   var req = $.NSURLRequest.requestWithURL($.NSURL.URLWithString($(urlStr)));
   webView.loadRequest(req);
-  win.makeKeyAndOrderFront(null);
 
-  // Menu bar status item
   ObjC.registerSubclass({
     name: 'PetMenuTarget',
     superclass: 'NSObject',
@@ -138,19 +263,55 @@ function run(argv) {
       'onToggle:': {
         types: ['void', ['id']],
         implementation: function () {
-          if (webViewRef) webViewRef.evaluateJavaScriptCompletionHandler($('window.__petCommand && window.__petCommand("toggle")'), null);
+          evalPetCommand('toggle');
         }
       },
       'onRefresh:': {
         types: ['void', ['id']],
         implementation: function () {
-          if (webViewRef) webViewRef.evaluateJavaScriptCompletionHandler($('window.__petCommand && window.__petCommand("refresh")'), null);
+          evalPetCommand('refresh');
+        }
+      },
+      'onCharRobot:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          syncMenuCheckmarks(ctxMenuObj, 'robot');
+          syncMenuCheckmarks(statusMenuObj, 'robot');
+          evalPetCommand('char:robot');
+        }
+      },
+      'onCharSpeaki:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          syncMenuCheckmarks(ctxMenuObj, 'speaki');
+          syncMenuCheckmarks(statusMenuObj, 'speaki');
+          evalPetCommand('char:speaki');
+        }
+      },
+      'onCharDoro:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          syncMenuCheckmarks(ctxMenuObj, 'dororong');
+          syncMenuCheckmarks(statusMenuObj, 'dororong');
+          evalPetCommand('char:dororong');
+        }
+      },
+      'onTopmost:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          evalPetCommand('topmost');
+        }
+      },
+      'onMute:': {
+        types: ['void', ['id']],
+        implementation: function () {
+          evalPetCommand('mute');
         }
       },
       'onResetPos:': {
         types: ['void', ['id']],
         implementation: function () {
-          if (webViewRef) webViewRef.evaluateJavaScriptCompletionHandler($('window.__petCommand && window.__petCommand("resetPos")'), null);
+          evalPetCommand('resetPos');
         }
       },
       'onQuit:': {
@@ -162,30 +323,57 @@ function run(argv) {
     }
   });
 
+  function makeMenuItem(title, action, target) {
+    var item = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($(title), action, $(''));
+    item.setTarget(target);
+    return item;
+  }
+
+  function createPetMenu(target) {
+    var menu = $.NSMenu.alloc.init;
+    menu.addItem(makeMenuItem('대시보드 펼치기 / 접기', 'onToggle:', target));
+    menu.addItem(makeMenuItem('지금 새로고침', 'onRefresh:', target));
+    menu.addItem($.NSMenuItem.separatorItem);
+
+    var itemRobot = makeMenuItem('로봇', 'onCharRobot:', target);
+    var itemSpeaki = makeMenuItem('호바기', 'onCharSpeaki:', target);
+    var itemDoro = makeMenuItem('도롱이', 'onCharDoro:', target);
+    menu.addItem(itemRobot);
+    menu.addItem(itemSpeaki);
+    menu.addItem(itemDoro);
+
+    menu.addItem($.NSMenuItem.separatorItem);
+    menu.addItem(makeMenuItem('항상 위(Topmost) 전환', 'onTopmost:', target));
+    menu.addItem(makeMenuItem('알림 끄기/켜기', 'onMute:', target));
+    menu.addItem(makeMenuItem('기본 위치로 초기화', 'onResetPos:', target));
+    menu.addItem($.NSMenuItem.separatorItem);
+    menu.addItem(makeMenuItem('종료', 'onQuit:', target));
+
+    return {
+      menu: menu,
+      charItems: {
+        robot: itemRobot,
+        speaki: itemSpeaki,
+        dororong: itemDoro
+      }
+    };
+  }
+
   var menuTarget = $.PetMenuTarget.alloc.init;
-  var statusItem = $.NSStatusBar.systemStatusBar.statusItemWithLength($.NSVariableStatusItemLength);
+  var statusItem = $.NSStatusBar.systemStatusBar.statusItemWithLength(STATUS_VAR_LEN);
   statusItem.button.setTitle($('🤖 AI'));
 
-  var menu = $.NSMenu.alloc.init;
-  var itemToggle = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('대시보드 펼치기 / 접기'), 'onToggle:', $(''));
-  itemToggle.setTarget(menuTarget);
-  menu.addItem(itemToggle);
+  statusMenuObj = createPetMenu(menuTarget);
+  ctxMenuObj = createPetMenu(menuTarget);
+  statusItem.setMenu(statusMenuObj.menu);
 
-  var itemRefresh = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('지금 새로고침'), 'onRefresh:', $(''));
-  itemRefresh.setTarget(menuTarget);
-  menu.addItem(itemRefresh);
+  // Retain ObjC delegates/targets/menus for the lifetime of the NSApplication run loop
+  var retained = [win, webView, ucc, handler, navDelegate, menuTarget, statusItem, statusMenuObj.menu, ctxMenuObj.menu];
+  void retained;
 
-  var itemReset = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('기본 위치로 초기화'), 'onResetPos:', $(''));
-  itemReset.setTarget(menuTarget);
-  menu.addItem(itemReset);
-
-  menu.addItem($.NSMenuItem.separatorItem);
-
-  var itemQuit = $.NSMenuItem.alloc.initWithTitleActionKeyEquivalent($('종료'), 'onQuit:', $(''));
-  itemQuit.setTarget(menuTarget);
-  menu.addItem(itemQuit);
-
-  statusItem.setMenu(menu);
+  win.orderFrontRegardless;
+  win.makeKeyAndOrderFront(null);
+  console.log('UI_READY');
 
   app.run;
 }

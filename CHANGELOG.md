@@ -1,5 +1,14 @@
 # AI Desk Pet 변경 이력 (Changelog)
 
+## v1.3.0-beta.2 (2026-12-02) · 베타
+- **macOS 위젯 미실행(터미널만 뜨고 펫이 안 뜨던 문제) 수정**:
+  - `desk-pet-window.jxa`에서 `ObjC.registerSubclass`의 미존재 프로토콜 선언(`WKScriptMessageHandler`, `-2700` 오류)을 제거하고, `drawsBackground` 설정값을 JXA에서 유효한 `$(false)`로 수정했습니다 (`$.NO`가 `undefined`로 평가되던 문제).
+  - 보더리스 `NSWindow` 서브클래스(`PetWindow`)와 안전 화면 프레임 조회(`getVisibleFrame`), GC 방지를 위한 ObjC 객체 참조 유지, BridgeSupport 상수 숫자 변환을 적용해 macOS 바탕화면에 펫 창이 즉시 표시되도록 개선했습니다.
+- **macOS 실행 스크립트 및 우클릭 메뉴 개선**:
+  - `01_AI_데스크펫_실행.command`가 UI 프로세스 기동(`UI_READY`) 및 `~/.ai-desk-pet/mac-ui.log`를 실제 검증하고, 독립 세션(`detached`/`setsid`)으로 분리 실행해 터미널 창을 닫아도 서버와 펫 UI가 함께 유지되며 이전 고아 `server.mjs` 프로세스를 정리하도록 보완했습니다.
+  - 92px 미니 모드에서 HTML 메뉴가 잘리던 문제를 없애고 네이티브 `NSMenu` 우클릭 팝업(캐릭터 선택·새로고침·항상 위·알림·위치 초기화·종료)을 연결했습니다.
+  - Git 저장소 내 `mac/` 폴더에서 직접 `.command`를 실행할 때도 프로젝트 루트를 자동 탐색하도록 수정하고, `mac/*.command` 및 `widget-mac/resolve-node.sh`에 실행 권한(`+x`)을 부여했습니다.
+
 ## v1.3.0-beta.1 (2026-11-29) · 베타
 - **승인·오류 내역 직접 확인 및 수동 처리 (`오류 잔류` / `완료로 보내기` / `자동 복원`)**: 승인 대기·오류 작업 카드에 인라인 `내역 확인 ▾` 패널(전체 제목, 상세 사유, 원본 상태, 프로젝트·상위 작업, 갱신 시각)과 원클릭 처리 버튼을 추가했습니다. 처리 내역은 `~/.ai-desk-pet/task-overrides.json`에 저장되며 동일 세션에 새 활동이 생기면 자동으로 해제됩니다.
 - **수집 정확도 개선**: Claude API 거부/오류 JSONL에서 `[object Object]` 및 `<synthetic>` 모델명이 노출되던 문제를 수정해 실제 오류 설명과 모델명을 표시하고, Orca 리스 하트비트(`lastRenewedAt`)가 유휴 세션의 최근 활동 시각을 덮어쓰지 않도록 보완했습니다.
